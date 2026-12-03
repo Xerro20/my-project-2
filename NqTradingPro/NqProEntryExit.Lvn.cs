@@ -1,4 +1,4 @@
-// Zones LVN (low volume nodes) du profil de volume de chaque séance US, prolongées jusqu'au retest.
+// Zones LVN (low volume nodes) du profil de volume de chaque séance (Asie, Londres, US), prolongées jusqu'au retest.
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
@@ -31,6 +31,8 @@ namespace NqTrading
         private string _sessProfileName = "";
         private bool _sessProfileOpen;
         private int _lvnExportBar = -1;
+        private bool _sessLevels;
+        private readonly List<string> _lvnDiag = new();
         private readonly RenderFont _lvnFont = new("Arial", 8);
 
         [Display(Name = "Afficher les zones LVN", GroupName = GLvn, Order = 10)]
@@ -47,10 +49,10 @@ namespace NqTrading
         public int LvnBinTicks { get => _lvnBin; set { _lvnBin = Math.Max(1, value); RecalculateValues(); } }
         private int _lvnBin = 20; // 5 points NQ
 
-        [Display(Name = "Seuil LVN (% du volume moyen)", GroupName = GLvn, Order = 30)]
+        [Display(Name = "Profondeur LVN (% du volume des sommets voisins)", GroupName = GLvn, Order = 30)]
         [Range(1, 100)]
-        public int LvnThresholdPct { get => _lvnPct; set { _lvnPct = value; RecalculateValues(); } }
-        private int _lvnPct = 40;
+        public int LvnDepthPct { get => _lvnPct; set { _lvnPct = value; RecalculateValues(); } }
+        private int _lvnPct = 35;
 
         [Display(Name = "LVN max par séance", GroupName = GLvn, Order = 40)]
         [Range(1, 20)]
@@ -67,7 +69,7 @@ namespace NqTrading
         private void LvnReset()
         {
             _lvn.Clear(); _sessProfile.Clear();
-            _sessProfileDate = DateTime.MinValue; _sessProfileOpen = false; _lvnExportBar = -1;
+            _sessProfileDate = DateTime.MinValue; _sessProfileOpen = false; _lvnExportBar = -1; _lvnDiag.Clear();
         }
 
         /// <summary>Appelé pour chaque barre clôturée, dans l'ordre.</summary>
@@ -106,7 +108,7 @@ namespace NqTrading
             if (inSession)
             {
                 if (_sessProfileOpen && (sKey != _sessProfileDate || name != _sessProfileName)) LvnFinalize(b - 1);
-                if (!_sessProfileOpen) { _sessProfile.Clear(); _sessProfileDate = sKey; _sessProfileName = name; _sessProfileOpen = true; }
+                if (!_sessProfileOpen) { _sessProfile.Clear(); _sessProfileDate = sKey; _sessProfileName = name; _sessProfileOpen = true; _sessLevels = false; }
                 decimal binSize = _lvnBin * _cfg.TickSize;
                 bool any = false;
                 try
@@ -119,6 +121,7 @@ namespace NqTrading
                     }
                 }
                 catch { any = false; }
+                if (any) _sessLevels = true;
                 if (!any && c.Volume > 0)
                 {   // pas de niveaux de prix : volume réparti uniformément sur la bougie
                     var bins = new List<decimal>();
@@ -135,7 +138,7 @@ namespace NqTrading
         private void LvnFinalize(int lastSessionBar)
         {
             _sessProfileOpen = false;
-            if (_sessProfile.Count < 7) return;
+            if (_sessProfile.Count < 7) { _lvnDiag.Add($"{_sessProfileDate:yyyy-MM-dd};{_sessProfileName};{lastSessionBar};{(_sessLevels ? 1 : 0)};{_sessProfile.Count};0;0"); return; }
             decimal binSize = _lvnBin * _cfg.TickSize;
             var keys = _sessProfile.Keys.OrderBy(k => k).ToList();
             // profil continu (paliers vides = 0) puis lissage sur 3 paliers
@@ -151,23 +154,33 @@ namespace NqTrading
                 sm[i] = s / cnt;
             }
             decimal mean = sm.Average();
-            decimal thr = mean * _lvnPct / 100m;
             int edge = Math.Max(2, n / 10); // on ignore les extrémités du profil (queues naturelles)
+            // Vallée = minimum local nettement plus bas que le plus haut volume de CHAQUE côté
+            // (profondeur relative : fonctionne aussi sur les journées de tendance au profil allongé).
+            var leftMax = new decimal[n]; var rightMax = new decimal[n];
+            for (int i = 0; i < n; i++) leftMax[i] = Math.Max(i > 0 ? leftMax[i - 1] : 0, sm[i]);
+            for (int i = n - 1; i >= 0; i--) rightMax[i] = Math.Max(i < n - 1 ? rightMax[i + 1] : 0, sm[i]);
             var cands = new List<(int i, decimal v)>();
             for (int i = edge; i < n - edge; i++)
-                if (sm[i] <= thr && sm[i] <= sm[i - 1] && sm[i] <= sm[i + 1]
-                    && sm.Skip(0).Take(i).Max() > 2 * sm[i] && sm.Skip(i + 1).Max() > 2 * sm[i]) // vraie vallée entre deux zones de volume
-                    cands.Add((i, sm[i]));
+            {
+                decimal side = Math.Min(leftMax[i - 1], rightMax[i + 1]);
+                if (side <= 0 || sm[i] > sm[i - 1] || sm[i] > sm[i + 1] || sm[i] >= mean) continue;
+                decimal ratio = sm[i] / side;
+                if (ratio * 100m <= _lvnPct) cands.Add((i, ratio));
+            }
+            _lvnDiag.Add($"{_sessProfileDate:yyyy-MM-dd};{_sessProfileName};{lastSessionBar};{(_sessLevels ? 1 : 0)};{n};{mean.ToString("0", CultureInfo.InvariantCulture)};{cands.Count}");
+            if (_lvnDiag.Count > 300) _lvnDiag.RemoveAt(0);
             foreach (var (i, _) in cands.OrderBy(c => c.v).Take(_lvnMax))
             {
                 // étend la zone aux paliers voisins encore sous le seuil
                 int lo = i, hi = i;
-                while (lo - 1 >= edge && sm[lo - 1] <= thr && i - (lo - 1) < 3) lo--;
-                while (hi + 1 < n - edge && sm[hi + 1] <= thr && (hi + 1) - i < 3) hi++;
+                decimal zt = Math.Max(sm[i] * 1.5m, Math.Min(leftMax[i - 1], rightMax[i + 1]) * _lvnPct / 200m);
+                while (lo - 1 >= edge && sm[lo - 1] <= zt && i - (lo - 1) < 3) lo--;
+                while (hi + 1 < n - edge && sm[hi + 1] <= zt && (hi + 1) - i < 3) hi++;
                 _lvn.Add(new LvnZone { Low = full[lo].p, High = full[hi].p + binSize, StartBar = lastSessionBar, Session = _sessProfileDate, Name = _sessProfileName });
             }
             // on garde une mémoire raisonnable
-            if (_lvn.Count > 400) _lvn.RemoveRange(0, _lvn.Count - 400);
+            if (_lvn.Count > 800) _lvn.RemoveRange(0, _lvn.Count - 800);
         }
 
         private void DrawLvn(RenderContext ctx)
@@ -241,6 +254,8 @@ namespace NqTrading
                 string dir = System.IO.Path.Combine(docs, "ATAS", "NqTrading");
                 System.IO.Directory.CreateDirectory(dir);
                 System.IO.File.WriteAllText(System.IO.Path.Combine(dir, $"lvn_{inst}.csv"), sb.ToString());
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, $"lvn_sessions_{inst}.csv"),
+                    "session;name;last_bar;footprint;bins;mean_volume;candidates\n" + string.Join("\n", _lvnDiag) + "\n");
             }
             catch { }
         }
