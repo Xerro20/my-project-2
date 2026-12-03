@@ -28,6 +28,7 @@ namespace NqTrading
         private int _lastClosed = -1;
         private int _lastAlertBar = -1;
         private string _csvPath = "";
+        private bool _barsExported;
 
         private readonly ValueDataSeries _vwap = new("vwap", "VWAP RTH") { Color = Color.FromArgb(255, 255, 196, 0), Width = 2 };
         private readonly ValueDataSeries _emaF = new("emaf", "EMA rapide") { Color = Color.FromArgb(255, 0, 200, 255), Width = 1 };
@@ -159,6 +160,9 @@ namespace NqTrading
         [Display(Name = "Exporter les trades en CSV", GroupName = GView, Order = 20)]
         public bool ExportCsv { get; set; } = true;
 
+        [Display(Name = "Exporter les barres (CSV, pour backtest hors ATAS)", GroupName = GView, Order = 25)]
+        public bool ExportBars { get; set; } = true;
+
         [Display(Name = "Alerte sur nouveau signal", GroupName = GView, Order = 30)]
         public bool UseAlerts { get; set; } = true;
 
@@ -172,6 +176,7 @@ namespace NqTrading
             _engine = null;
             _lastClosed = -1;
             _lastAlertBar = -1;
+            _barsExported = false;
         }
 
         protected override void OnCalculate(int bar, decimal value)
@@ -208,6 +213,11 @@ namespace NqTrading
 
             if (bar == CurrentBar - 1 && ExportCsv && _engine.Trades.Count > 0)
                 TryExport();
+            if (bar == CurrentBar - 1 && ExportBars && !_barsExported && _engine.Count > 0)
+            {
+                _barsExported = true;
+                TryExportBars();
+            }
         }
 
         private void Paint(int b)
@@ -248,6 +258,28 @@ namespace NqTrading
                 string inst = (InstrumentInfo?.Instrument ?? "NQ").Replace(' ', '_');
                 foreach (char ch in Path.GetInvalidFileNameChars()) inst = inst.Replace(ch, '_');
                 _csvPath = _engine.ExportCsv(Path.Combine(docs, "ATAS", "NqTrading", $"backtest_{inst}.csv"));
+            }
+            catch { /* l'export ne doit jamais bloquer le graphique */ }
+        }
+
+        private void TryExportBars()
+        {
+            try
+            {
+                var inv = CultureInfo.InvariantCulture;
+                string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                string inst = (InstrumentInfo?.Instrument ?? "NQ").Replace(' ', '_');
+                foreach (char ch in Path.GetInvalidFileNameChars()) inst = inst.Replace(ch, '_');
+                string dir = Path.Combine(docs, "ATAS", "NqTrading");
+                Directory.CreateDirectory(dir);
+                using var w = new StreamWriter(Path.Combine(dir, $"bars_{inst}.csv"));
+                w.WriteLine("time_utc;open;high;low;close;volume;delta");
+                for (int i = 0; i < _engine.Count; i++)
+                {
+                    var b = _engine[i];
+                    w.WriteLine(string.Join(";", b.TimeUtc.ToString("yyyy-MM-dd HH:mm:ss", inv), b.Open.ToString(inv), b.High.ToString(inv),
+                        b.Low.ToString(inv), b.Close.ToString(inv), b.Volume.ToString(inv), b.Delta.ToString(inv)));
+                }
             }
             catch { /* l'export ne doit jamais bloquer le graphique */ }
         }
