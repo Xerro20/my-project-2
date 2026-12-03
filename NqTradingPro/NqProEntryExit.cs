@@ -23,7 +23,10 @@ namespace NqTrading
         private const string GCosts = "4. Coûts backtest";
         private const string GView = "5. Affichage";
 
-        private readonly EngineSettings _cfg = new();
+        private protected readonly EngineSettings _cfg = new();
+
+        /// <summary>Appelé après le traitement de chaque barre clôturée (utilisé par le bot).</summary>
+        private protected virtual void OnClosedBar(NqEngine eng, int b, IndicatorCandle c) { }
         private NqEngine _engine;
         private int _lastClosed = -1;
         private int _lastAlertBar = -1;
@@ -223,6 +226,7 @@ namespace NqTrading
                 });
                 Paint(eng, b);
                 LvnOnBar(eng, b, c);
+                OnClosedBar(eng, b, c);
                 _lastClosed = b;
 
                 bool isRealtime = b >= CurrentBar - 2;

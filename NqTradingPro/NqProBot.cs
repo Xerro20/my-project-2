@@ -1,0 +1,285 @@
+// NQ Pro BOT (démo) — exécute automatiquement les signaux de « NQ Pro Entrée/Sortie » sur un compte DÉMO.
+// Sécurités : inactif par défaut, verrouillé sur UN compte nommé, refuse tout compte réel (IsRealAccount / Live),
+// une seule position à la fois, stop et objectif posés chez le courtier (OCO), limite de perte journalière,
+// clôture forcée en fin de séance.
+using System;
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using ATAS.DataFeedsCore;
+using ATAS.Indicators;
+using NqTrading.Engine;
+using OFT.Rendering.Context;
+using OFT.Rendering.Tools;
+
+namespace NqTrading
+{
+    [DisplayName("NQ Pro BOT (compte démo)")]
+    [Category("NQ Trading")]
+    public class NqProBot : NqProEntryExit
+    {
+        private const string GBot = "0. BOT (compte démo uniquement)";
+        private const string Tag = "NQPRO_BOT";
+
+        [Display(Name = "Bot actif (envoie des ordres)", GroupName = GBot, Order = 1)]
+        public bool BotActive { get; set; } = false;
+
+        [Display(Name = "Compte autorisé (identifiant exact du compte démo)", GroupName = GBot, Order = 2)]
+        public string AllowedAccount { get; set; } = "";
+
+        [Display(Name = "Contrats par trade", GroupName = GBot, Order = 3)]
+        [Range(1, 10)]
+        public int BotQuantity { get; set; } = 1;
+
+        [Display(Name = "Perte max par jour ($, puis arrêt jusqu'au lendemain)", GroupName = GBot, Order = 4)]
+        [Range(50, 100000)]
+        public decimal BotMaxDailyLoss { get; set; } = 1000m;
+
+        [Display(Name = "Afficher l'état du bot", GroupName = GBot, Order = 5)]
+        public bool BotShowStatus { get; set; } = true;
+
+        // ---- état ----
+        private readonly object _lock = new();
+        private Side _planSide;
+        private decimal _planRiskTicks;
+        private int _planBar = -1;
+        private bool _planActive;          // entrée envoyée, en attente / position ouverte
+        private bool _bracketsPlaced;
+        private Order _stopOrder, _targetOrder;
+        private decimal _entryAvg, _lastFillPrice;
+        private int _entryQty;
+        private DateTime _day = DateTime.MinValue;
+        private decimal _dayPnl;
+        private int _dayTrades;
+        private string _halt = "";
+        private string _status = "Bot inactif";
+
+        public NqProBot()
+        {
+            ShowLvn = false; // le bot se pose à côté de l'indicateur : pas de doublon des zones
+        }
+
+        // ------------------------------------------------------------------ sécurité compte
+        private bool AccountOk(out string why)
+        {
+            var tm = TradingManager;
+            var pf = tm?.Portfolio;
+            if (tm == null || pf == null || tm.Security == null) { why = "aucun compte / instrument sélectionné sur le graphique"; return false; }
+            string acc = pf.AccountID ?? "";
+            if (string.IsNullOrWhiteSpace(AllowedAccount)) { why = $"renseignez « Compte autorisé » (compte du graphique : {acc})"; return false; }
+            if (!string.Equals(acc.Trim(), AllowedAccount.Trim(), StringComparison.OrdinalIgnoreCase)) { why = $"compte du graphique {acc} ≠ compte autorisé {AllowedAccount}"; return false; }
+            if (pf.IsRealAccount || pf.AccountKind == AccountKind.Live) { why = $"compte {acc} = compte RÉEL : refusé"; return false; }
+            why = ""; return true;
+        }
+
+        private decimal TickCost()
+        {
+            var s = TradingManager?.Security;
+            if (s != null && s.TickCost > 0) return s.TickCost;
+            string inst = InstrumentInfo?.Instrument ?? "";
+            return inst.StartsWith("MNQ", StringComparison.OrdinalIgnoreCase) ? 0.5m : 5m;
+        }
+
+        private decimal Tick => _cfg.TickSize > 0 ? _cfg.TickSize : 0.25m;
+        private decimal Round(decimal p) => Math.Round(p / Tick, MidpointRounding.AwayFromZero) * Tick;
+
+        // ------------------------------------------------------------------ barre clôturée
+        private protected override void OnClosedBar(NqEngine eng, int b, IndicatorCandle c)
+        {
+            // Uniquement la barre qui vient de se clôturer, en temps réel (jamais pendant le chargement de l'historique)
+            if (b != CurrentBar - 2) return;
+            var next = GetCandle(b + 1);
+            if (next == null || (DateTime.UtcNow - next.Time).TotalMinutes > 15) return;
+
+            var ny = eng.ToNy(c.Time);
+            if (ny.Date != _day) { _day = ny.Date; _dayPnl = 0; _dayTrades = 0; _halt = ""; }
+
+            if (!BotActive) { _status = "Bot inactif (réglage « Bot actif » désactivé)"; return; }
+            if (!AccountOk(out var why)) { _status = "Bot bloqué : " + why; return; }
+
+            var pos = TradingManager.Position;
+            decimal vol = pos?.Volume ?? 0m;
+            var tod = ny.TimeOfDay;
+
+            lock (_lock)
+            {
+                // 1) Sorties décidées par le modèle (clôture de l'autre côté de l'EMA lente, fin de séance)
+                if (vol != 0m)
+                {
+                    if (!_planActive) { _status = "Position ouverte hors bot : le bot ne la gère pas et n'entre pas"; return; }
+                    var t = eng.Trades.Count > 0 ? eng.Trades[^1] : null;
+                    bool modelExit = t != null && t.ExitBar == b && (t.Reason == ExitReason.TrendExit || t.Reason == ExitReason.SessionEnd);
+                    if (modelExit || tod >= _cfg.Flatten)
+                    {
+                        FlattenNow(modelExit ? (t.Reason == ExitReason.TrendExit ? "sortie EMA lente" : "fin de séance") : "heure de clôture forcée");
+                    }
+                    return;
+                }
+
+                // Entrée jamais exécutée ou position déjà soldée : on remet le bot à zéro
+                if (_planActive && b > _planBar + 1)
+                {
+                    CancelBotOrders(); _planActive = false; _bracketsPlaced = false;
+                    Journal("remise à zéro", "aucune position ouverte");
+                }
+
+                // 2) Entrées
+                var sig = eng.PendingSignal;
+                if (sig == null || sig.Bar != b) { _status = $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · jour {_dayPnl:+#,##0;-#,##0;0} $ · en attente d'un signal"; return; }
+                if (_halt != "") { _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
+                if (_dayPnl <= -BotMaxDailyLoss) { _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $"; _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
+                if (_planActive || ActiveBotOrders().Any()) { Journal("signal ignoré", "ordre du bot encore actif"); return; }
+
+                _planSide = sig.Side;
+                _planRiskTicks = Math.Abs(sig.EntryRef - sig.Stop) / Tick;
+                if (_planRiskTicks <= 0) return;
+                _planActive = true; _bracketsPlaced = false; _entryQty = BotQuantity; _planBar = b;
+                var order = new Order
+                {
+                    Portfolio = TradingManager.Portfolio,
+                    Security = TradingManager.Security,
+                    Direction = sig.Side == Side.Long ? OrderDirections.Buy : OrderDirections.Sell,
+                    Type = OrderTypes.Market,
+                    QuantityToFill = BotQuantity,
+                    Comment = Tag + "_ENTREE"
+                };
+                _status = $"Entrée {(sig.Side == Side.Long ? "LONG" : "SHORT")} envoyée";
+                Journal("entrée envoyée", $"{order.Direction} {BotQuantity} au marché, risque {_planRiskTicks} ticks, setup {sig.Setup}");
+                _ = TradingManager.OpenOrderAsync(order, false, false, false);
+            }
+        }
+
+        // ------------------------------------------------------------------ événements de compte
+        protected override void OnNewMyTrade(MyTrade myTrade)
+        {
+            base.OnNewMyTrade(myTrade);
+            if (myTrade != null && myTrade.Price > 0) _lastFillPrice = myTrade.Price;
+        }
+
+        protected override void OnPositionChanged(Position position)
+        {
+            base.OnPositionChanged(position);
+            if (!BotActive || !_planActive) return;
+            lock (_lock)
+            {
+                decimal vol = position?.Volume ?? 0m;
+                if (vol != 0m && !_bracketsPlaced)
+                {
+                    if (!AccountOk(out var why)) { Journal("ERREUR", why); FlattenNow("compte non autorisé"); return; }
+                    int d = vol > 0 ? 1 : -1;
+                    if (d != (int)_planSide) { Journal("ERREUR", "position dans le mauvais sens"); FlattenNow("position inattendue"); return; }
+                    _entryAvg = position.AveragePrice > 0 ? position.AveragePrice : _lastFillPrice;
+                    decimal stop = Round(_entryAvg - d * _planRiskTicks * Tick);
+                    decimal target = Round(_entryAvg + d * _planRiskTicks * _cfg.TargetR * Tick);
+                    decimal last = TradingManager?.Security?.LastTradePrice ?? _entryAvg;
+                    if ((d > 0 && last <= stop) || (d < 0 && last >= stop)) { Journal("ERREUR", "prix déjà au-delà du stop après l'entrée"); FlattenNow("prix au-delà du stop"); return; }
+                    PlaceBrackets(d, Math.Abs(vol), stop, target);
+                }
+                else if (vol == 0m && _bracketsPlaced)
+                {
+                    decimal exit = _lastFillPrice;
+                    decimal pnl = exit > 0 && _entryAvg > 0 ? (exit - _entryAvg) * (int)_planSide / Tick * TickCost() * _entryQty : 0m;
+                    _dayPnl += pnl; _dayTrades++;
+                    Journal("position clôturée", $"sortie {exit}, résultat {pnl:+#,##0;-#,##0;0} $, jour {_dayPnl:+#,##0;-#,##0;0} $");
+                    CancelBotOrders();
+                    _planActive = false; _bracketsPlaced = false;
+                    if (_dayPnl <= -BotMaxDailyLoss) _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $";
+                }
+            }
+        }
+
+        protected override void OnOrderRegisterFailed(Order order, string message)
+        {
+            base.OnOrderRegisterFailed(order, message);
+            if (order?.Comment == null || !order.Comment.StartsWith(Tag)) return;
+            Journal("ORDRE REFUSÉ", $"{order.Comment} : {message}");
+            lock (_lock)
+            {
+                if (order.Comment.EndsWith("_ENTREE")) { _planActive = false; _status = "Entrée refusée : " + message; }
+                else FlattenNow("ordre de protection refusé");
+            }
+        }
+
+        // ------------------------------------------------------------------ ordres
+        private void PlaceBrackets(int d, decimal qty, decimal stop, decimal target)
+        {
+            string oco = Tag + "_" + Guid.NewGuid().ToString("N")[..10];
+            var exitDir = d > 0 ? OrderDirections.Sell : OrderDirections.Buy;
+            _stopOrder = new Order { Portfolio = TradingManager.Portfolio, Security = TradingManager.Security, Direction = exitDir, Type = OrderTypes.Stop, TriggerPrice = stop, QuantityToFill = qty, OCOGroup = oco, Comment = Tag + "_SL" };
+            _targetOrder = new Order { Portfolio = TradingManager.Portfolio, Security = TradingManager.Security, Direction = exitDir, Type = OrderTypes.Limit, Price = target, QuantityToFill = qty, OCOGroup = oco, Comment = Tag + "_TP" };
+            _bracketsPlaced = true;
+            _ = TradingManager.OpenOrderAsync(_stopOrder, false, false, false);
+            _ = TradingManager.OpenOrderAsync(_targetOrder, false, false, false);
+            _status = $"En position {(d > 0 ? "LONG" : "SHORT")} {qty} @ {_entryAvg} · SL {stop} · TP {target}";
+            Journal("protection posée", $"entrée {_entryAvg}, SL {stop}, TP {target}, OCO {oco}");
+        }
+
+        private System.Collections.Generic.IEnumerable<Order> ActiveBotOrders()
+        {
+            var orders = TradingManager?.Orders;
+            if (orders == null) return Enumerable.Empty<Order>();
+            return orders.Where(o => o != null && o.State == OrderStates.Active && o.Comment != null && o.Comment.StartsWith(Tag)).ToList();
+        }
+
+        private void CancelBotOrders()
+        {
+            foreach (var o in ActiveBotOrders())
+                _ = TradingManager.CancelOrderAsync(o, false, false);
+        }
+
+        private void FlattenNow(string reason)
+        {
+            CancelBotOrders();
+            var pos = TradingManager?.Position;
+            if (pos != null && pos.Volume != 0m)
+            {
+                var o = new Order
+                {
+                    Portfolio = TradingManager.Portfolio,
+                    Security = TradingManager.Security,
+                    Direction = pos.Volume > 0 ? OrderDirections.Sell : OrderDirections.Buy,
+                    Type = OrderTypes.Market,
+                    QuantityToFill = Math.Abs(pos.Volume),
+                    Comment = Tag + "_SORTIE"
+                };
+                _ = TradingManager.OpenOrderAsync(o, false, false, false);
+            }
+            _status = "Sortie au marché : " + reason;
+            Journal("sortie au marché", reason);
+        }
+
+        // ------------------------------------------------------------------ journal et affichage
+        private void Journal(string what, string detail)
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "ATAS", "NqTrading");
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, "bot_journal.csv");
+                if (!File.Exists(file)) File.WriteAllText(file, "heure_locale;compte;evenement;detail\n");
+                File.AppendAllText(file, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss};{TradingManager?.Portfolio?.AccountID};{what};{detail.Replace(';', ',')}\n");
+            }
+            catch { }
+        }
+
+        protected override void OnRender(RenderContext context, DrawingLayouts layout)
+        {
+            base.OnRender(context, layout);
+            if (!BotShowStatus || Container == null) return;
+            try
+            {
+                string txt = "BOT NQ PRO · " + _status;
+                var font = new RenderFont("Arial", 9, FontStyle.Bold);
+                var sz = context.MeasureString(txt, font);
+                var r = new Rectangle(Container.Region.Left + 8, Container.Region.Bottom - sz.Height - 14, sz.Width + 12, sz.Height + 6);
+                bool live = BotActive && _status.StartsWith("Bot actif") || _status.StartsWith("En position");
+                context.FillRectangle(live ? Color.FromArgb(150, 20, 90, 40) : Color.FromArgb(150, 90, 30, 30), r);
+                context.DrawString(txt, font, Color.White, r.X + 6, r.Y + 3);
+            }
+            catch { }
+        }
+    }
+}
