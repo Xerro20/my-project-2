@@ -37,8 +37,8 @@ namespace NqTrading
         private readonly ValueDataSeries _sell = new("sell", "Entrée vente") { VisualType = VisualMode.DownArrow, Color = Color.Red, Width = 3 };
         private readonly ValueDataSeries _exitWin = new("xwin", "Sortie gagnante") { VisualType = VisualMode.Dots, Color = Color.LimeGreen, Width = 6 };
         private readonly ValueDataSeries _exitLoss = new("xloss", "Sortie perdante") { VisualType = VisualMode.Dots, Color = Color.OrangeRed, Width = 6 };
-        private readonly ValueDataSeries _stop = new("stop", "Stop actif") { VisualType = VisualMode.Hash, Color = Color.Red, Width = 2 };
-        private readonly ValueDataSeries _target = new("target", "Objectif actif") { VisualType = VisualMode.Hash, Color = Color.DeepSkyBlue, Width = 2 };
+        private readonly ValueDataSeries _stop = new("stop", "Stop actif") { VisualType = VisualMode.Hide, Color = Color.Red, Width = 2 };
+        private readonly ValueDataSeries _target = new("target", "Objectif actif") { VisualType = VisualMode.Hide, Color = Color.DeepSkyBlue, Width = 2 };
         private readonly ValueDataSeries _orH = new("orh", "Opening range haut") { VisualType = VisualMode.Hash, Color = Color.Gray, Width = 1 };
         private readonly ValueDataSeries _orL = new("orl", "Opening range bas") { VisualType = VisualMode.Hash, Color = Color.Gray, Width = 1 };
 
@@ -175,6 +175,9 @@ namespace NqTrading
         [Display(Name = "Afficher le tableau de stats", GroupName = GView, Order = 10)]
         public bool ShowStats { get; set; } = true;
 
+        [Display(Name = "Afficher les trades (zones + ENTRÉE / SL / TP)", GroupName = GView, Order = 15)]
+        public bool ShowTradeBoxes { get; set; } = true;
+
         [Display(Name = "Exporter les trades en CSV", GroupName = GView, Order = 20)]
         public bool ExportCsv { get; set; } = true;
 
@@ -305,17 +308,100 @@ namespace NqTrading
             catch { /* l'export ne doit jamais bloquer le graphique */ }
         }
 
+        private readonly RenderFont _lblFont = new("Arial", 10, FontStyle.Bold);
+        private readonly RenderFont _bigFont = new("Arial", 12, FontStyle.Bold);
+
+        private void DrawLabel(RenderContext ctx, string text, RenderFont font, int x, int y, Color back, Color fore)
+        {
+            var sz = ctx.MeasureString(text, font);
+            var r = new Rectangle(x, y - sz.Height / 2 - 2, sz.Width + 10, sz.Height + 4);
+            ctx.FillRectangle(back, r);
+            ctx.DrawString(text, font, fore, r.X + 5, r.Y + 2);
+        }
+
+        private void DrawTrades(RenderContext ctx, NqEngine eng)
+        {
+            var pc = ChartInfo?.PriceChartContainer;
+            if (pc == null) return;
+            int first = FirstVisibleBarNumber, last = LastVisibleBarNumber;
+            decimal tick = _cfg.TickSize;
+            var inv = CultureInfo.GetCultureInfo("fr-FR");
+            string P(decimal v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+            string Pts(decimal d) => (d >= 0 ? "+" : "") + d.ToString("0.##", inv) + " pts";
+            var red = Color.FromArgb(255, 235, 60, 60);
+            var green = Color.FromArgb(255, 40, 200, 90);
+            var white = Color.FromArgb(255, 240, 240, 240);
+
+            void Box(int x1, int x2, decimal pA, decimal pB, Color c)
+            {
+                int y1 = pc.GetYByPrice(Math.Max(pA, pB), false), y2 = pc.GetYByPrice(Math.Min(pA, pB), false);
+                ctx.FillRectangle(c, new Rectangle(x1, y1, Math.Max(2, x2 - x1), Math.Max(1, y2 - y1)));
+            }
+            void Line(int x1, int x2, decimal p, Color c, int w) { int y = pc.GetYByPrice(p, false); ctx.DrawLine(new RenderPen(c, w), x1, y, x2, y); }
+
+            // Trades réalisés et trade ouvert
+            for (int k = 0; k < eng.Trades.Count; k++)
+            {
+                var t = eng.Trades[k];
+                int endBar = t.IsOpen ? Math.Min(last, CurrentBar - 1) + 3 : t.ExitBar;
+                if (endBar < first || t.EntryBar > last) continue;
+                int x1 = pc.GetXByBar(t.EntryBar, true);
+                int x2 = pc.GetXByBar(Math.Min(endBar, CurrentBar - 1), false) + (t.IsOpen ? 60 : 0);
+                bool isLong = t.Side == Side.Long;
+                Box(x1, x2, t.Entry, t.Target, Color.FromArgb(55, 40, 200, 90));   // zone de gain
+                Box(x1, x2, t.Entry, t.InitialStop, Color.FromArgb(55, 235, 60, 60)); // zone de risque
+                Line(x1, x2, t.Entry, white, 2);
+                Line(x1, x2, t.InitialStop, red, 2);
+                Line(x1, x2, t.Target, green, 2);
+
+                int lx = x2 + 4;
+                DrawLabel(ctx, $"{(isLong ? "ACHAT" : "VENTE")} {P(t.Entry)}", _lblFont, lx, pc.GetYByPrice(t.Entry, false), Color.FromArgb(230, 60, 60, 70), white);
+                DrawLabel(ctx, $"SL {P(t.InitialStop)}  ({Pts(-Math.Abs(t.Entry - t.InitialStop))})", _lblFont, lx, pc.GetYByPrice(t.InitialStop, false), Color.FromArgb(230, 150, 30, 30), white);
+                DrawLabel(ctx, $"TP {P(t.Target)}  ({Pts(Math.Abs(t.Target - t.Entry))})", _lblFont, lx, pc.GetYByPrice(t.Target, false), Color.FromArgb(230, 20, 120, 50), white);
+
+                if (!t.IsOpen)
+                {
+                    decimal pts = (t.Exit - t.Entry) * (int)t.Side;
+                    string why = t.Reason switch { ExitReason.Target => "TP", ExitReason.Stop => "SL", ExitReason.TrendExit => "sortie EMA21", ExitReason.SessionEnd => "fin de séance", _ => "point mort" };
+                    int ex = pc.GetXByBar(t.ExitBar, false);
+                    DrawLabel(ctx, $"{why} {Pts(pts)}  {t.PnlDollars.ToString("+#,##0;-#,##0", inv)} $", _lblFont, ex - 40,
+                        pc.GetYByPrice(t.Exit, false) + (pts >= 0 ? -16 : 16), t.PnlDollars >= 0 ? Color.FromArgb(230, 20, 120, 50) : Color.FromArgb(230, 150, 30, 30), white);
+                }
+            }
+
+            // Signal en attente : entrée à l'ouverture de la prochaine bougie
+            var sig = eng.PendingSignal;
+            if (sig != null && sig.Bar >= first - 1)
+            {
+                bool isLong = sig.Side == Side.Long;
+                int x1 = pc.GetXByBar(Math.Min(sig.Bar, CurrentBar - 1), false);
+                int x2 = x1 + 120;
+                Box(x1, x2, sig.EntryRef, sig.Target, Color.FromArgb(55, 40, 200, 90));
+                Box(x1, x2, sig.EntryRef, sig.Stop, Color.FromArgb(55, 235, 60, 60));
+                Line(x1, x2, sig.EntryRef, white, 2); Line(x1, x2, sig.Stop, red, 2); Line(x1, x2, sig.Target, green, 2);
+                DrawLabel(ctx, $"{(isLong ? "▲ ACHAT" : "▼ VENTE")} à l'ouverture de la prochaine bougie", _bigFont, x2 + 4, pc.GetYByPrice(sig.EntryRef, false),
+                    isLong ? Color.FromArgb(240, 20, 120, 50) : Color.FromArgb(240, 150, 30, 30), white);
+                DrawLabel(ctx, $"SL {P(sig.Stop)}", _lblFont, x2 + 4, pc.GetYByPrice(sig.Stop, false), Color.FromArgb(230, 150, 30, 30), white);
+                DrawLabel(ctx, $"TP {P(sig.Target)}", _lblFont, x2 + 4, pc.GetYByPrice(sig.Target, false), Color.FromArgb(230, 20, 120, 50), white);
+            }
+        }
+
         protected override void OnRender(RenderContext context, DrawingLayouts layout)
         {
             var eng = _engine;
-            if (!ShowStats || eng == null || ChartInfo == null) return;
+            if (eng == null || ChartInfo == null) return;
+            if (ShowTradeBoxes)
+            {
+                try { DrawTrades(context, eng); } catch { /* le dessin ne doit jamais bloquer le graphique */ }
+            }
+            if (!ShowStats) return;
             var st = eng.ComputeStats();
             var inv = CultureInfo.GetCultureInfo("fr-FR");
             string Money(decimal v) => v.ToString("#,##0", inv) + " $";
 
             string[] lines =
             {
-                "NQ PRO v2 — BACKTEST (barres chargées)",
+                "NQ PRO v2.1 — BACKTEST (barres chargées)",
                 st.Trades == 0 ? "Aucun trade : chargez plus de jours" :
                 $"Période  {st.From:dd/MM/yy} → {st.To:dd/MM/yy}  ({st.Days} j)",
                 $"Trades   {st.Trades}   (L {st.Longs} / S {st.Shorts})",
