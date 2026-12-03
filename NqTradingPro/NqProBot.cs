@@ -13,6 +13,7 @@ using ATAS.DataFeedsCore;
 using ATAS.Indicators;
 using NqTrading.Engine;
 using OFT.Rendering.Context;
+using OFT.Rendering.Control;
 using OFT.Rendering.Tools;
 
 namespace NqTrading
@@ -56,6 +57,7 @@ namespace NqTrading
         private int _dayTrades;
         private string _halt = "";
         private string _status = "Bot inactif";
+        private Rectangle _playRect = Rectangle.Empty, _stopRect = Rectangle.Empty;
 
         public NqProBot()
         {
@@ -268,18 +270,70 @@ namespace NqTrading
         protected override void OnRender(RenderContext context, DrawingLayouts layout)
         {
             base.OnRender(context, layout);
-            if (!BotShowStatus || Container == null) return;
+            if (Container == null) return;
             try
             {
-                string txt = "BOT NQ PRO · " + _status;
                 var font = new RenderFont("Arial", 9, FontStyle.Bold);
+                int x = Container.Region.Left + 8;
+                int h = context.MeasureString("▶ PLAY", font).Height + 8;
+                int y = Container.Region.Bottom - h - 12;
+
+                // Boutons PLAY / STOP
+                var pz = context.MeasureString("▶ PLAY", font);
+                _playRect = new Rectangle(x, y, pz.Width + 16, h);
+                context.FillRectangle(BotActive ? Color.FromArgb(230, 30, 150, 60) : Color.FromArgb(170, 40, 90, 50), _playRect);
+                context.DrawRectangle(new RenderPen(BotActive ? Color.White : Color.FromArgb(200, 120, 200, 140), BotActive ? 2 : 1), _playRect);
+                context.DrawString("▶ PLAY", font, Color.White, _playRect.X + 8, _playRect.Y + 4);
+
+                var sz2 = context.MeasureString("■ STOP", font);
+                _stopRect = new Rectangle(_playRect.Right + 6, y, sz2.Width + 16, h);
+                context.FillRectangle(!BotActive ? Color.FromArgb(230, 170, 35, 35) : Color.FromArgb(170, 100, 40, 40), _stopRect);
+                context.DrawRectangle(new RenderPen(!BotActive ? Color.White : Color.FromArgb(200, 220, 140, 140), !BotActive ? 2 : 1), _stopRect);
+                context.DrawString("■ STOP", font, Color.White, _stopRect.X + 8, _stopRect.Y + 4);
+
+                if (!BotShowStatus) return;
+                string txt = "BOT NQ PRO · " + _status;
                 var sz = context.MeasureString(txt, font);
-                var r = new Rectangle(Container.Region.Left + 8, Container.Region.Bottom - sz.Height - 14, sz.Width + 12, sz.Height + 6);
-                bool live = BotActive && _status.StartsWith("Bot actif") || _status.StartsWith("En position");
+                var r = new Rectangle(_stopRect.Right + 10, y, sz.Width + 12, h);
+                bool live = BotActive && (_status.StartsWith("Bot actif") || _status.StartsWith("En position") || _status.StartsWith("Entrée"));
                 context.FillRectangle(live ? Color.FromArgb(150, 20, 90, 40) : Color.FromArgb(150, 90, 30, 30), r);
-                context.DrawString(txt, font, Color.White, r.X + 6, r.Y + 3);
+                context.DrawString(txt, font, Color.White, r.X + 6, r.Y + 4);
             }
             catch { }
+        }
+
+        public override bool ProcessMouseClick(RenderControlMouseEventArgs e)
+        {
+            if (e.Button == RenderControlMouseButtons.Left)
+            {
+                var pt = e.Location;
+                if (_playRect.Contains(pt))
+                {
+                    BotActive = true;
+                    _status = AccountOk(out var why)
+                        ? $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · en attente d'un signal"
+                        : "Bot bloqué : " + why;
+                    Journal("PLAY", _status);
+                    RedrawChart();
+                    return true;
+                }
+                if (_stopRect.Contains(pt))
+                {
+                    BotActive = false;
+                    lock (_lock)
+                    {
+                        var pos = TradingManager?.Position;
+                        if (_planActive && pos != null && pos.Volume != 0m) FlattenNow("bouton STOP");
+                        else CancelBotOrders();
+                        _planActive = false; _bracketsPlaced = false;
+                    }
+                    _status = "Bot arrêté (bouton STOP)";
+                    Journal("STOP", "bot arrêté par l'utilisateur");
+                    RedrawChart();
+                    return true;
+                }
+            }
+            return base.ProcessMouseClick(e);
         }
     }
 }
