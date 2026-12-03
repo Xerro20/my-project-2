@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Indicateur ATAS X « NQ Pro Entrée/Sortie + Backtest ».
+       Compile contre l'installation ATAS X (net10.0). Autre emplacement : dotnet build -p:ATAS_BASE="chemin" -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>NqTradingPro</AssemblyName>
+    <RootNamespace>NqTrading</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <ATAS_BASE Condition=" '$(ATAS_BASE)' == '' ">C:\Program Files\ATAS X</ATAS_BASE>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="ATAS.Indicators"><HintPath>$(ATAS_BASE)\ATAS.Indicators.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="ATAS.DataFeedsCore"><HintPath>$(ATAS_BASE)\ATAS.DataFeedsCore.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="ATAS.Types"><HintPath>$(ATAS_BASE)\ATAS.Types.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="OFT.Attributes"><HintPath>$(ATAS_BASE)\OFT.Attributes.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="OFT.Rendering"><HintPath>$(ATAS_BASE)\OFT.Rendering.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="Utils.Common"><HintPath>$(ATAS_BASE)\Utils.Common.dll</HintPath><Private>False</Private></Reference>
+    <Reference Include="System.Drawing.Common"><HintPath>$(ATAS_BASE)\System.Drawing.Common.dll</HintPath><Private>False</Private></Reference>
+  </ItemGroup>
+</Project>

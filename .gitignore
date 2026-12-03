@@ -12,3 +12,7 @@ DerivedData/
 .cache/
 .DS_Store
 *.log
+NqTradingPro/bin/
+NqTradingPro/obj/
+NqTradingPro/tests/**/bin/
+NqTradingPro/tests/**/obj/
