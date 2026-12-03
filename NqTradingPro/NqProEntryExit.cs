@@ -15,7 +15,7 @@ namespace NqTrading
 {
     [DisplayName("NQ Pro Entrée/Sortie + Backtest")]
     [Category("NQ Trading")]
-    public class NqProEntryExit : Indicator
+    public partial class NqProEntryExit : Indicator
     {
         private const string GSession = "1. Séance (heure New York)";
         private const string GSetups = "2. Setups";
@@ -198,6 +198,7 @@ namespace NqTrading
             _lastClosed = -1;
             _lastAlertBar = -1;
             _barsExported = false;
+            LvnReset();
         }
 
         protected override void OnCalculate(int bar, decimal value)
@@ -221,6 +222,7 @@ namespace NqTrading
                     Close = c.Close, Volume = c.Volume, Delta = c.Delta
                 });
                 Paint(eng, b);
+                LvnOnBar(eng, b, c);
                 _lastClosed = b;
 
                 bool isRealtime = b >= CurrentBar - 2;
@@ -405,6 +407,10 @@ namespace NqTrading
         {
             var eng = _engine;
             if (eng == null || ChartInfo == null) return;
+            if (ShowLvn)
+            {
+                try { DrawLvn(context); } catch { }
+            }
             if (ShowTradeBoxes)
             {
                 try { DrawTrades(context, eng); } catch { /* le dessin ne doit jamais bloquer le graphique */ }
