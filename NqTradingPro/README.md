@@ -53,7 +53,7 @@ Activer le **réticule global** (global crosshair) pour synchroniser M5, M1 et M
 
 ### Installer la DLL
 
-1. Fermer le graphique ou redémarrer ATAS X après avoir copié `NqTradingPro.dll` dans `Documents\ATAS\Indicators\`.
+1. Bots arrêtés, copier `NqTradingPro.dll` dans `%APPDATA%\ATAS X\Indicators\` (ATAS X recharge alors toutes les bibliothèques d'indicateurs).
 2. Sur le graphique de l'onglet Nq Trading : Indicateurs > catégorie « NQ Trading » > « NQ Pro Entrée/Sortie + Backtest ».
 
 ## Sources
