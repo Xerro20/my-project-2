@@ -1,5 +1,5 @@
-// NQ Pro BOT (démo) — exécute automatiquement les signaux de « NQ Pro Entrée/Sortie » sur un compte DÉMO.
-// Sécurités : inactif par défaut, verrouillé sur UN compte nommé, refuse tout compte réel (IsRealAccount / Live),
+// NQ Pro BOT — exécute automatiquement les signaux de « NQ Pro Entrée/Sortie ».
+// Sécurités : inactif par défaut, verrouillé sur UN compte nommé, refuse tout compte réel sauf option « Autoriser un compte RÉEL » cochée,
 // une seule position à la fois, stop et objectif posés chez le courtier (OCO), limite de perte journalière,
 // clôture forcée en fin de séance.
 using System;
@@ -18,18 +18,21 @@ using OFT.Rendering.Tools;
 
 namespace NqTrading
 {
-    [DisplayName("NQ Pro BOT (compte démo)")]
+    [DisplayName("NQ Pro BOT")]
     [Category("NQ Trading")]
     public class NqProBot : NqProEntryExit
     {
-        private const string GBot = "0. BOT (compte démo uniquement)";
+        private const string GBot = "0. BOT";
         private const string Tag = "NQPRO_BOT";
 
         [Display(Name = "Bot actif (envoie des ordres)", GroupName = GBot, Order = 1)]
         public bool BotActive { get; set; } = false;
 
-        [Display(Name = "Compte autorisé (identifiant exact du compte démo)", GroupName = GBot, Order = 2)]
+        [Display(Name = "Compte autorisé (identifiant exact)", GroupName = GBot, Order = 2)]
         public string AllowedAccount { get; set; } = "";
+
+        [Display(Name = "Autoriser un compte RÉEL (argent réel)", GroupName = GBot, Order = 3)]
+        public bool AllowRealAccount { get; set; } = false;
 
         [Display(Name = "Contrats par trade", GroupName = GBot, Order = 3)]
         [Range(1, 10)]
@@ -77,8 +80,16 @@ namespace NqTrading
             string acc = pf.AccountID ?? "";
             if (string.IsNullOrWhiteSpace(AllowedAccount)) { why = $"renseignez « Compte autorisé » (compte du graphique : {acc})"; return false; }
             if (!string.Equals(acc.Trim(), AllowedAccount.Trim(), StringComparison.OrdinalIgnoreCase)) { why = $"compte du graphique {acc} ≠ compte autorisé {AllowedAccount}"; return false; }
-            if (pf.IsRealAccount || pf.AccountKind == AccountKind.Live) { why = $"compte {acc} = compte RÉEL : refusé"; return false; }
+            if ((pf.IsRealAccount || pf.AccountKind == AccountKind.Live) && !AllowRealAccount) { why = $"compte {acc} = compte RÉEL : cochez « Autoriser un compte RÉEL » pour l'accepter"; return false; }
             why = ""; return true;
+        }
+
+        private string Where()
+        {
+            var tm = TradingManager;
+            bool real = tm?.Portfolio != null && (tm.Portfolio.IsRealAccount || tm.Portfolio.AccountKind == AccountKind.Live);
+            string sec = tm?.Security?.Code ?? InstrumentInfo?.Instrument ?? "";
+            return $"{AllowedAccount}{(real ? " (RÉEL)" : "")} · {BotQuantity} × {sec}";
         }
 
         private decimal TickCost()
@@ -134,7 +145,7 @@ namespace NqTrading
 
                 // 2) Entrées
                 var sig = eng.PendingSignal;
-                if (sig == null || sig.Bar != b) { _status = $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · jour {_dayPnl:+#,##0;-#,##0;0} $ · en attente d'un signal"; return; }
+                if (sig == null || sig.Bar != b) { _status = $"Bot actif sur {Where()} · jour {_dayPnl:+#,##0;-#,##0;0} $ · en attente d'un signal"; return; }
                 if (_halt != "") { _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
                 if (_dayPnl <= -BotMaxDailyLoss) { _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $"; _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
                 if (AtasAutoBrackets(out var auto)) { _status = "Bot bloqué : " + auto; Journal("signal ignoré", auto); return; }
@@ -345,7 +356,7 @@ namespace NqTrading
                     BotActive = true;
                     _status = !AccountOk(out var why) ? "Bot bloqué : " + why
                         : AtasAutoBrackets(out var auto) ? "Bot bloqué : " + auto
-                        : $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · en attente d'un signal";
+                        : $"Bot actif sur {Where()} · en attente d'un signal";
                     Journal("PLAY", _status);
                     RedrawChart();
                     return true;
