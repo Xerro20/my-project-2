@@ -39,6 +39,10 @@ namespace NqTrading
         [Range(50, 100000)]
         public decimal BotMaxDailyLoss { get; set; } = 1000m;
 
+        [Display(Name = "Gain max par jour ($, 0 = sans limite, puis arrêt jusqu'au lendemain)", GroupName = GBot, Order = 4)]
+        [Range(0, 100000)]
+        public decimal BotMaxDailyProfit { get; set; } = 0m;
+
         [Display(Name = "Afficher l'état du bot", GroupName = GBot, Order = 5)]
         public bool BotShowStatus { get; set; } = true;
 
@@ -142,6 +146,7 @@ namespace NqTrading
                 var sig = eng.PendingSignal;
                 if (sig == null || sig.Bar != b) { _status = $"Bot actif sur {Where()} · jour {_dayPnl:+#,##0;-#,##0;0} $ · en attente d'un signal"; return; }
                 if (_halt != "") { _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
+                if (BotMaxDailyProfit > 0 && _dayPnl >= BotMaxDailyProfit) { _halt = $"gain du jour {_dayPnl:#,##0} $ ≥ objectif {BotMaxDailyProfit:#,##0} $"; _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
                 if (_dayPnl <= -BotMaxDailyLoss) { _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $"; _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
                 if (AtasAutoBrackets(out var auto)) { _status = "Bot bloqué : " + auto; Journal("signal ignoré", auto); return; }
                 if (_planActive || ActiveBotOrders().Any()) { Journal("signal ignoré", "ordre du bot encore actif"); return; }
@@ -200,6 +205,8 @@ namespace NqTrading
             Journal("position clôturée", $"sortie {exit} par {by}, résultat {pnl:+#,##0;-#,##0;0} $, jour {_dayPnl:+#,##0;-#,##0;0} $");
             if (!comment.StartsWith(Tag)) _status = $"Trade fermé par un ordre hors bot ({comment}) à {exit}";
             if (_dayPnl <= -BotMaxDailyLoss) _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $";
+            else if (BotMaxDailyProfit > 0 && _dayPnl >= BotMaxDailyProfit) _halt = $"gain du jour {_dayPnl:#,##0} $ ≥ objectif {BotMaxDailyProfit:#,##0} $";
+            if (_halt != "") _status = "Bot arrêté pour la journée : " + _halt;
         }
 
         protected override void OnPositionChanged(Position position)
