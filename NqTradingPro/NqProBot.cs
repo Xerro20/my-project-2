@@ -51,6 +51,10 @@ namespace NqTrading
         private bool _bracketsPlaced;
         private Order _stopOrder, _targetOrder;
         private decimal _entryAvg, _lastFillPrice;
+        private OrderDirections _lastFillDir;
+        private string _lastFillComment = "";
+        private long _fillSeq, _entrySeq;
+        private bool _exitPending;
         private int _entryQty;
         private DateTime _day = DateTime.MinValue;
         private decimal _dayPnl;
@@ -133,6 +137,7 @@ namespace NqTrading
                 if (sig == null || sig.Bar != b) { _status = $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · jour {_dayPnl:+#,##0;-#,##0;0} $ · en attente d'un signal"; return; }
                 if (_halt != "") { _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
                 if (_dayPnl <= -BotMaxDailyLoss) { _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $"; _status = "Bot arrêté pour la journée : " + _halt; Journal("signal ignoré", _halt); return; }
+                if (AtasAutoBrackets(out var auto)) { _status = "Bot bloqué : " + auto; Journal("signal ignoré", auto); return; }
                 if (_planActive || ActiveBotOrders().Any()) { Journal("signal ignoré", "ordre du bot encore actif"); return; }
 
                 _planSide = sig.Side;
@@ -158,7 +163,37 @@ namespace NqTrading
         protected override void OnNewMyTrade(MyTrade myTrade)
         {
             base.OnNewMyTrade(myTrade);
-            if (myTrade != null && myTrade.Price > 0) _lastFillPrice = myTrade.Price;
+            if (myTrade == null || myTrade.Price <= 0) return;
+            lock (_lock)
+            {
+                _fillSeq++;
+                _lastFillPrice = myTrade.Price;
+                _lastFillDir = myTrade.OrderDirection;
+                _lastFillComment = myTrade.Order?.Comment ?? "";
+                if (_exitPending && myTrade.OrderDirection == ExitDir) FinishClose(myTrade.Price, _lastFillComment);
+            }
+        }
+
+        private OrderDirections ExitDir => _planSide == Side.Long ? OrderDirections.Sell : OrderDirections.Buy;
+
+        /// <summary>Le module SL/TP automatique d'ATAS (panneau de trading) poserait ses propres ordres à côté de ceux du bot.</summary>
+        private bool AtasAutoBrackets(out string why)
+        {
+            var tm = TradingManager;
+            bool sl = tm?.IsStopLossModeActivated ?? false, tp = tm?.IsTakeProfitModeActivated ?? false;
+            why = sl || tp ? $"désactivez le {(sl && tp ? "SL et le TP" : sl ? "SL" : "TP")} automatique d'ATAS dans le panneau de trading de ce graphique (il couperait les trades du bot)" : "";
+            return sl || tp;
+        }
+
+        private void FinishClose(decimal exit, string comment)
+        {
+            _exitPending = false;
+            decimal pnl = exit > 0 && _entryAvg > 0 ? (exit - _entryAvg) * (int)_planSide / Tick * TickCost() * _entryQty : 0m;
+            _dayPnl += pnl; _dayTrades++;
+            string by = comment.StartsWith(Tag) ? comment.Replace(Tag + "_", "ordre bot ") : $"ordre HORS BOT « {comment} » (SL/TP automatique d'ATAS ou ordre manuel ?)";
+            Journal("position clôturée", $"sortie {exit} par {by}, résultat {pnl:+#,##0;-#,##0;0} $, jour {_dayPnl:+#,##0;-#,##0;0} $");
+            if (!comment.StartsWith(Tag)) _status = $"Trade fermé par un ordre hors bot ({comment}) à {exit}";
+            if (_dayPnl <= -BotMaxDailyLoss) _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $";
         }
 
         protected override void OnPositionChanged(Position position)
@@ -182,13 +217,11 @@ namespace NqTrading
                 }
                 else if (vol == 0m && _bracketsPlaced)
                 {
-                    decimal exit = _lastFillPrice;
-                    decimal pnl = exit > 0 && _entryAvg > 0 ? (exit - _entryAvg) * (int)_planSide / Tick * TickCost() * _entryQty : 0m;
-                    _dayPnl += pnl; _dayTrades++;
-                    Journal("position clôturée", $"sortie {exit}, résultat {pnl:+#,##0;-#,##0;0} $, jour {_dayPnl:+#,##0;-#,##0;0} $");
                     CancelBotOrders();
                     _planActive = false; _bracketsPlaced = false;
-                    if (_dayPnl <= -BotMaxDailyLoss) _halt = $"perte du jour {_dayPnl:#,##0} $ ≥ limite {BotMaxDailyLoss:#,##0} $";
+                    // le prix de sortie vient de l'exécution qui a fermé la position (elle peut arriver après cet événement)
+                    if (_fillSeq > _entrySeq && _lastFillDir == ExitDir) FinishClose(_lastFillPrice, _lastFillComment);
+                    else _exitPending = true;
                 }
             }
         }
@@ -212,7 +245,7 @@ namespace NqTrading
             var exitDir = d > 0 ? OrderDirections.Sell : OrderDirections.Buy;
             _stopOrder = new Order { Portfolio = TradingManager.Portfolio, Security = TradingManager.Security, Direction = exitDir, Type = OrderTypes.Stop, TriggerPrice = stop, QuantityToFill = qty, OCOGroup = oco, Comment = Tag + "_SL" };
             _targetOrder = new Order { Portfolio = TradingManager.Portfolio, Security = TradingManager.Security, Direction = exitDir, Type = OrderTypes.Limit, Price = target, QuantityToFill = qty, OCOGroup = oco, Comment = Tag + "_TP" };
-            _bracketsPlaced = true;
+            _bracketsPlaced = true; _entrySeq = _fillSeq; _exitPending = false;
             _ = TradingManager.OpenOrderAsync(_stopOrder, false, false, false);
             _ = TradingManager.OpenOrderAsync(_targetOrder, false, false, false);
             _status = $"En position {(d > 0 ? "LONG" : "SHORT")} {qty} @ {_entryAvg} · SL {stop} · TP {target}";
@@ -310,9 +343,9 @@ namespace NqTrading
                 if (_playRect.Contains(pt))
                 {
                     BotActive = true;
-                    _status = AccountOk(out var why)
-                        ? $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · en attente d'un signal"
-                        : "Bot bloqué : " + why;
+                    _status = !AccountOk(out var why) ? "Bot bloqué : " + why
+                        : AtasAutoBrackets(out var auto) ? "Bot bloqué : " + auto
+                        : $"Bot actif sur {AllowedAccount} · {BotQuantity} contrat(s) · en attente d'un signal";
                     Journal("PLAY", _status);
                     RedrawChart();
                     return true;
