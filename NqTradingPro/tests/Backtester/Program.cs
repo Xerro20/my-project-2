@@ -42,12 +42,15 @@ foreach (var delta in new[] { 0.0m, 0.05m, 0.10m })
 foreach (var tr in new[] { 1.5m, 2.0m, 3.0m })
 foreach (var smin in new[] { 0.5m, 1.0m })
 foreach (var trend in new[] { true, false })
+foreach (var be in new[] { true, false })
+foreach (var lastEntry in new[] { new TimeSpan(15, 30, 0), new TimeSpan(12, 0, 0) })
 {
     if (!pb && !sw) continue;
-    var s = new EngineSettings { UseVwapPullback = pb, UseLevelSweep = sw, MinDeltaRatio = delta, TargetR = tr, StopMinAtr = smin, TrendExitOnEmaSlow = trend };
+    var s = new EngineSettings { UseVwapPullback = pb, UseLevelSweep = sw, MinDeltaRatio = delta, TargetR = tr, StopMinAtr = smin, TrendExitOnEmaSlow = trend, MoveToBreakevenAt1R = be, LastEntry = lastEntry };
     var r = Run(s);
-    results.Add(($"pb={pb,-5} sweep={sw,-5} delta={delta:0.00} tgt={tr}R stopMin={smin}ATR trendExit={trend,-5}", s, r.ins, r.oos, r.all));
+    results.Add(($"pb={pb,-5} sweep={sw,-5} delta={delta:0.00} tgt={tr}R stopMin={smin}ATR trendExit={trend,-5} BE={be,-5} dernièreEntrée={lastEntry:hh\\:mm}", s, r.ins, r.oos, r.all));
 }
+Console.WriteLine($"\n{results.Count} combinaisons testées ; {results.Count(r => r.ins.Trades >= 20 && r.ins.ExpectancyR > 0)} positives sur l'apprentissage, dont {results.Count(r => r.ins.Trades >= 20 && r.ins.ExpectancyR > 0 && r.oos.ExpectancyR > 0)} encore positives hors échantillon.");
 Console.WriteLine("\nTOP 10 sur l'apprentissage (min 20 trades), avec leur résultat hors échantillon :");
 foreach (var r in results.Where(r => r.ins.Trades >= 20).OrderByDescending(r => r.ins.ExpectancyR).Take(10))
     Console.WriteLine($"{r.name}\n   IS  {Fmt(r.ins)}\n   OOS {Fmt(r.oos)}");
