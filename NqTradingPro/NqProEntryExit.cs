@@ -31,8 +31,8 @@ namespace NqTrading
         private bool _barsExported;
 
         private readonly ValueDataSeries _vwap = new("vwap", "VWAP RTH") { Color = Color.FromArgb(255, 255, 196, 0), Width = 2 };
-        private readonly ValueDataSeries _emaF = new("emaf", "EMA rapide") { Color = Color.FromArgb(255, 0, 200, 255), Width = 1 };
-        private readonly ValueDataSeries _emaS = new("emas", "EMA lente") { Color = Color.FromArgb(255, 180, 100, 255), Width = 1 };
+        private readonly ValueDataSeries _emaF = new("emaf", "EMA rapide") { Color = Color.FromArgb(255, 0, 200, 255), Width = 2 };
+        private readonly ValueDataSeries _emaS = new("emas", "EMA lente") { Color = Color.FromArgb(255, 180, 100, 255), Width = 2 };
         private readonly ValueDataSeries _buy = new("buy", "Entrée achat") { VisualType = VisualMode.UpArrow, Color = Color.Lime, Width = 3 };
         private readonly ValueDataSeries _sell = new("sell", "Entrée vente") { VisualType = VisualMode.DownArrow, Color = Color.Red, Width = 3 };
         private readonly ValueDataSeries _exitWin = new("xwin", "Sortie gagnante") { VisualType = VisualMode.Dots, Color = Color.LimeGreen, Width = 6 };
@@ -55,6 +55,7 @@ namespace NqTrading
             DenyToChangePanel = true;
             Panel = IndicatorDataProvider.CandlesPanel;
             EnableCustomDrawing = true;
+            DrawAbovePrice = true;
             SubscribeToDrawingEvents(DrawingLayouts.Final);
 
             DataSeries[0] = _vwap;
@@ -204,22 +205,23 @@ namespace NqTrading
                 _engine = new NqEngine(_cfg);
                 _lastClosed = -1;
             }
+            var eng = _engine; // référence locale : un recalcul peut remettre le champ à null pendant la boucle
 
             // On ne traite que les barres CLÔTURÉES (la dernière barre est en formation).
             int lastClosed = bar - 1;
             for (int b = _lastClosed + 1; b <= lastClosed; b++)
             {
                 var c = GetCandle(b);
-                _engine.ProcessClosedBar(new Bar
+                eng.ProcessClosedBar(new Bar
                 {
                     TimeUtc = c.Time, Open = c.Open, High = c.High, Low = c.Low,
                     Close = c.Close, Volume = c.Volume, Delta = c.Delta
                 });
-                Paint(b);
+                Paint(eng, b);
                 _lastClosed = b;
 
                 bool isRealtime = b >= CurrentBar - 2;
-                var sig = _engine.PendingSignal;
+                var sig = eng.PendingSignal;
                 if (UseAlerts && isRealtime && sig != null && sig.Bar == b && _lastAlertBar != b)
                 {
                     _lastAlertBar = b;
@@ -228,26 +230,26 @@ namespace NqTrading
                 }
             }
 
-            if (bar == CurrentBar - 1 && ExportCsv && _engine.Trades.Count > 0)
-                TryExport();
-            if (bar == CurrentBar - 1 && ExportBars && !_barsExported && _engine.Count > 0)
+            if (bar == CurrentBar - 1 && ExportCsv && eng.Trades.Count > 0)
+                TryExport(eng);
+            if (bar == CurrentBar - 1 && ExportBars && !_barsExported && eng.Count > 0)
             {
                 _barsExported = true;
-                TryExportBars();
+                TryExportBars(eng);
             }
         }
 
-        private void Paint(int b)
+        private void Paint(NqEngine eng, int b)
         {
-            _vwap[b] = _engine.Vwap[b];
-            _emaF[b] = _engine.EmaFast[b];
-            _emaS[b] = _engine.EmaSlow[b];
-            _orH[b] = _engine.OrHigh[b];
-            _orL[b] = _engine.OrLow[b];
-            _pdh[b] = _engine.PrevDayHigh[b]; _pdl[b] = _engine.PrevDayLow[b];
-            _onh[b] = _engine.OnHigh[b]; _onl[b] = _engine.OnLow[b];
+            _vwap[b] = eng.Vwap[b];
+            _emaF[b] = eng.EmaFast[b];
+            _emaS[b] = eng.EmaSlow[b];
+            _orH[b] = eng.OrHigh[b];
+            _orL[b] = eng.OrLow[b];
+            _pdh[b] = eng.PrevDayHigh[b]; _pdl[b] = eng.PrevDayLow[b];
+            _onh[b] = eng.OnHigh[b]; _onl[b] = eng.OnLow[b];
 
-            var sig = _engine.PendingSignal;
+            var sig = eng.PendingSignal;
             if (sig != null && sig.Bar == b)
             {
                 var c = GetCandle(b);
@@ -255,7 +257,7 @@ namespace NqTrading
                 if (sig.Side == Side.Long) _buy[b] = c.Low - off; else _sell[b] = c.High + off;
             }
 
-            foreach (var t in _engine.Trades)
+            foreach (var t in eng.Trades)
             {
                 if (t.ExitBar == b)
                 {
@@ -269,19 +271,19 @@ namespace NqTrading
             }
         }
 
-        private void TryExport()
+        private void TryExport(NqEngine eng)
         {
             try
             {
                 string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
                 string inst = (InstrumentInfo?.Instrument ?? "NQ").Replace(' ', '_');
                 foreach (char ch in Path.GetInvalidFileNameChars()) inst = inst.Replace(ch, '_');
-                _csvPath = _engine.ExportCsv(Path.Combine(docs, "ATAS", "NqTrading", $"backtest_{inst}.csv"));
+                _csvPath = eng.ExportCsv(Path.Combine(docs, "ATAS", "NqTrading", $"backtest_{inst}.csv"));
             }
             catch { /* l'export ne doit jamais bloquer le graphique */ }
         }
 
-        private void TryExportBars()
+        private void TryExportBars(NqEngine eng)
         {
             try
             {
@@ -293,9 +295,9 @@ namespace NqTrading
                 Directory.CreateDirectory(dir);
                 using var w = new StreamWriter(Path.Combine(dir, $"bars_{inst}.csv"));
                 w.WriteLine("time_utc;open;high;low;close;volume;delta");
-                for (int i = 0; i < _engine.Count; i++)
+                for (int i = 0; i < eng.Count; i++)
                 {
-                    var b = _engine[i];
+                    var b = eng[i];
                     w.WriteLine(string.Join(";", b.TimeUtc.ToString("yyyy-MM-dd HH:mm:ss", inv), b.Open.ToString(inv), b.High.ToString(inv),
                         b.Low.ToString(inv), b.Close.ToString(inv), b.Volume.ToString(inv), b.Delta.ToString(inv)));
                 }
@@ -305,8 +307,9 @@ namespace NqTrading
 
         protected override void OnRender(RenderContext context, DrawingLayouts layout)
         {
-            if (!ShowStats || _engine == null || ChartInfo == null) return;
-            var st = _engine.ComputeStats();
+            var eng = _engine;
+            if (!ShowStats || eng == null || ChartInfo == null) return;
+            var st = eng.ComputeStats();
             var inv = CultureInfo.GetCultureInfo("fr-FR");
             string Money(decimal v) => v.ToString("#,##0", inv) + " $";
 
@@ -323,8 +326,8 @@ namespace NqTrading
                 $"Max DD   {Money(-st.MaxDrawdown)}   Pertes consécutives {st.MaxConsecutiveLosses}",
                 $"Meilleur {Money(st.BestTrade)}  Pire {Money(st.WorstTrade)}",
                 $"Sharpe/trade {st.SharpePerTrade:0.00}   Durée moy {st.AvgBarsInTrade:0.0} barres",
-                _engine.OpenTrade != null
-                    ? $"EN POSITION {(_engine.OpenTrade.Side == Side.Long ? "ACHAT" : "VENTE")} @ {_engine.OpenTrade.Entry}  SL {_engine.OpenTrade.Stop}  TP {_engine.OpenTrade.Target}"
+                eng.OpenTrade != null
+                    ? $"EN POSITION {(eng.OpenTrade.Side == Side.Long ? "ACHAT" : "VENTE")} @ {eng.OpenTrade.Entry}  SL {eng.OpenTrade.Stop}  TP {eng.OpenTrade.Target}"
                     : "Hors position",
                 "Analyse seulement : aucun ordre envoyé",
             };
