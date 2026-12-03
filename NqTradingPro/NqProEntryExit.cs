@@ -42,6 +42,11 @@ namespace NqTrading
         private readonly ValueDataSeries _orH = new("orh", "Opening range haut") { VisualType = VisualMode.Hash, Color = Color.Gray, Width = 1 };
         private readonly ValueDataSeries _orL = new("orl", "Opening range bas") { VisualType = VisualMode.Hash, Color = Color.Gray, Width = 1 };
 
+        private readonly ValueDataSeries _pdh = new("pdh", "Haut veille (RTH)") { VisualType = VisualMode.Hash, Color = Color.FromArgb(255, 220, 80, 80), Width = 1 };
+        private readonly ValueDataSeries _pdl = new("pdl", "Bas veille (RTH)") { VisualType = VisualMode.Hash, Color = Color.FromArgb(255, 80, 200, 120), Width = 1 };
+        private readonly ValueDataSeries _onh = new("onh", "Haut overnight") { VisualType = VisualMode.Hash, Color = Color.FromArgb(255, 255, 140, 60), Width = 1 };
+        private readonly ValueDataSeries _onl = new("onl", "Bas overnight") { VisualType = VisualMode.Hash, Color = Color.FromArgb(255, 60, 170, 255), Width = 1 };
+
         private readonly RenderFont _font = new("Consolas", 10);
         private readonly RenderFont _fontBold = new("Consolas", 11, FontStyle.Bold);
 
@@ -58,6 +63,7 @@ namespace NqTrading
             DataSeries.Add(_exitWin); DataSeries.Add(_exitLoss);
             DataSeries.Add(_stop); DataSeries.Add(_target);
             DataSeries.Add(_orH); DataSeries.Add(_orL);
+            DataSeries.Add(_pdh); DataSeries.Add(_pdl); DataSeries.Add(_onh); DataSeries.Add(_onl);
         }
 
         #region Paramètres
@@ -79,6 +85,9 @@ namespace NqTrading
 
         [Display(Name = "Cassure opening range (expérimental)", GroupName = GSetups, Order = 20)]
         public bool UseOrb { get => _cfg.UseOpeningRange; set { _cfg.UseOpeningRange = value; RecalculateValues(); } }
+
+        [Display(Name = "Balayage veille/overnight + rejet", GroupName = GSetups, Order = 25)]
+        public bool UseSweep { get => _cfg.UseLevelSweep; set { _cfg.UseLevelSweep = value; RecalculateValues(); } }
 
         [Display(Name = "Autoriser achats", GroupName = GSetups, Order = 30)]
         public bool AllowLong { get => _cfg.AllowLong; set { _cfg.AllowLong = value; RecalculateValues(); } }
@@ -118,7 +127,15 @@ namespace NqTrading
         [Range(1, 1000)]
         public int MinStop { get => _cfg.MinStopTicks; set { _cfg.MinStopTicks = value; RecalculateValues(); } }
 
-        [Display(Name = "Stop maxi (ticks, sinon trade ignoré)", GroupName = GRisk, Order = 30)]
+        [Display(Name = "Stop mini (x ATR)", GroupName = GRisk, Order = 25)]
+        [Range(0, 10)]
+        public decimal StopMinAtr { get => _cfg.StopMinAtr; set { _cfg.StopMinAtr = value; RecalculateValues(); } }
+
+        [Display(Name = "Stop maxi (x ATR, sinon trade ignoré)", GroupName = GRisk, Order = 27)]
+        [Range(0.1, 20)]
+        public decimal StopMaxAtr { get => _cfg.StopMaxAtr; set { _cfg.StopMaxAtr = value; RecalculateValues(); } }
+
+        [Display(Name = "Stop maxi absolu (ticks)", GroupName = GRisk, Order = 30)]
         [Range(1, 2000)]
         public int MaxStop { get => _cfg.MaxStopTicks; set { _cfg.MaxStopTicks = value; RecalculateValues(); } }
 
@@ -227,6 +244,8 @@ namespace NqTrading
             _emaS[b] = _engine.EmaSlow[b];
             _orH[b] = _engine.OrHigh[b];
             _orL[b] = _engine.OrLow[b];
+            _pdh[b] = _engine.PrevDayHigh[b]; _pdl[b] = _engine.PrevDayLow[b];
+            _onh[b] = _engine.OnHigh[b]; _onl[b] = _engine.OnLow[b];
 
             var sig = _engine.PendingSignal;
             if (sig != null && sig.Bar == b)
@@ -293,7 +312,7 @@ namespace NqTrading
 
             string[] lines =
             {
-                "NQ PRO — BACKTEST (barres chargées)",
+                "NQ PRO v2 — BACKTEST (barres chargées)",
                 st.Trades == 0 ? "Aucun trade : chargez plus de jours" :
                 $"Période  {st.From:dd/MM/yy} → {st.To:dd/MM/yy}  ({st.Days} j)",
                 $"Trades   {st.Trades}   (L {st.Longs} / S {st.Shorts})",

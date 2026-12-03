@@ -12,7 +12,7 @@ namespace NqTrading.Engine
 {
     public enum Side { Long = 1, Short = -1 }
 
-    public enum SetupKind { VwapPullback, OpeningRangeBreakout }
+    public enum SetupKind { VwapPullback, OpeningRangeBreakout, LevelSweep }
 
     public enum ExitReason { Stop, Target, Breakeven, TrendExit, SessionEnd }
 
@@ -40,22 +40,26 @@ namespace NqTrading.Engine
         // Setups
         public bool UseVwapPullback = true;
         public bool UseOpeningRange = false; // ORB NQ : échec hors échantillon (QuantConnect 2015-2019) → désactivé par défaut
+        public bool UseLevelSweep = true;          // balayage haut/bas veille ou overnight puis rejet
+        public int SweepMinTicks = 2;
         public bool AllowLong = true;
         public bool AllowShort = true;
         public int TouchToleranceTicks = 4;
-        public decimal MinDeltaRatio = 0.10m;     // |delta| / volume minimum dans le sens du trade
+        public decimal MinDeltaRatio = 0.05m;     // |delta| / volume minimum dans le sens du trade
         public decimal MinRelativeVolume = 0.8m;  // volume / moyenne
         public decimal MaxVwapDistanceAtr = 1.5m; // évite d'acheter trop loin de la VWAP
 
         // Risque
         public int StopBufferTicks = 2;
         public int MinStopTicks = 12;   // 3 points NQ
-        public int MaxStopTicks = 80;   // 20 points NQ
+        public int MaxStopTicks = 400;  // plafond absolu (100 points NQ)
+        public decimal StopMinAtr = 0.5m; // stop au moins 0,5 ATR (évite d'être sorti par le bruit)
+        public decimal StopMaxAtr = 2.0m; // au-delà de 2 ATR de risque, le signal est ignoré
         public decimal TargetR = 2.0m;
         public bool MoveToBreakevenAt1R = true;
         public bool TrendExitOnEmaSlow = true;
-        public int MaxTradesPerDay = 4;
-        public int MaxLossesPerDay = 2;
+        public int MaxTradesPerDay = 6;
+        public int MaxLossesPerDay = 3;
 
         // Coûts (NQ : tick 0,25 = 5 $ ; MNQ : 0,50 $)
         public decimal TickSize = 0.25m;
@@ -124,6 +128,12 @@ namespace NqTrading.Engine
         private decimal _orH, _orL;
         private bool _orDone, _orbLongUsed, _orbShortUsed;
         private int _tradesToday, _lossesToday;
+        // Niveaux de référence : RTH veille, overnight (16:00 → 9:30 ET)
+        private decimal _dayH = decimal.MinValue, _dayL = decimal.MaxValue, _prevH, _prevL;
+        private decimal _onH = decimal.MinValue, _onL = decimal.MaxValue, _onLevelH, _onLevelL;
+        private bool _onStarted;
+        private readonly HashSet<string> _usedLevels = new();
+        public readonly List<decimal> PrevDayHigh = new(), PrevDayLow = new(), OnHigh = new(), OnLow = new();
         private Signal _pending;
         private Trade _open;
         private decimal _volSum;
@@ -165,11 +175,24 @@ namespace NqTrading.Engine
             if (inRth && ny.Date != _sessionDate)
             {
                 _sessionDate = ny.Date;
+                if (_dayH != decimal.MinValue) { _prevH = _dayH; _prevL = _dayL; }
+                _dayH = decimal.MinValue; _dayL = decimal.MaxValue;
+                if (_onStarted) { _onLevelH = _onH; _onLevelL = _onL; }
+                _onStarted = false; _usedLevels.Clear();
                 _cumPv = _cumVol = 0;
                 _orH = decimal.MinValue; _orL = decimal.MaxValue;
                 _orDone = false; _orbLongUsed = _orbShortUsed = false;
                 _tradesToday = _lossesToday = 0;
             }
+
+            // --- Niveaux
+            if (inRth) { _dayH = Math.Max(_dayH, b.High); _dayL = Math.Min(_dayL, b.Low); }
+            else if (tod >= new TimeSpan(16, 0, 0) || tod < _s.RthStart)
+            {
+                if (!_onStarted && tod >= new TimeSpan(16, 0, 0)) { _onStarted = true; _onH = b.High; _onL = b.Low; }
+                else if (_onStarted) { _onH = Math.Max(_onH, b.High); _onL = Math.Min(_onL, b.Low); }
+            }
+            PrevDayHigh.Add(_prevH); PrevDayLow.Add(_prevL); OnHigh.Add(_onLevelH); OnLow.Add(_onLevelL);
 
             // --- Indicateurs
             decimal typical = (b.High + b.Low + b.Close) / 3m;
@@ -230,6 +253,20 @@ namespace NqTrading.Engine
             bool vwapFalling = i > 0 && vwap <= Vwap[i - 1];
             bool notStretched = atr <= 0 || Math.Abs(b.Close - vwap) <= _s.MaxVwapDistanceAtr * atr;
 
+            // Balayage d'un niveau clé puis rejet (faux break) avec delta dans le sens du retour
+            if (_s.UseLevelSweep && i > 0 && ToNy(b.TimeUtc).TimeOfDay >= _s.RthStart.Add(TimeSpan.FromMinutes(5)))
+            {
+                decimal ext = _s.SweepMinTicks * tick;
+                foreach (var (name, lvl) in new[] { ("PDH", _prevH), ("ONH", _onLevelH) })
+                    if (_s.AllowShort && lvl > 0 && !_usedLevels.Contains(name) && b.High >= lvl + ext && b.Close < lvl
+                        && b.Close < b.Open && -deltaRatio >= _s.MinDeltaRatio)
+                    { _usedLevels.Add(name); var sg = Build(i, Side.Short, SetupKind.LevelSweep, b.High + _s.StopBufferTicks * tick, b.Close); if (sg != null) return sg; }
+                foreach (var (name, lvl) in new[] { ("PDL", _prevL), ("ONL", _onLevelL) })
+                    if (_s.AllowLong && lvl > 0 && !_usedLevels.Contains(name) && b.Low <= lvl - ext && b.Close > lvl
+                        && b.Close > b.Open && deltaRatio >= _s.MinDeltaRatio)
+                    { _usedLevels.Add(name); var sg = Build(i, Side.Long, SetupKind.LevelSweep, b.Low - _s.StopBufferTicks * tick, b.Close); if (sg != null) return sg; }
+            }
+
             // ORB (prioritaire si actif)
             if (_s.UseOpeningRange && _orDone)
             {
@@ -268,8 +305,11 @@ namespace NqTrading.Engine
         {
             decimal tick = _s.TickSize;
             decimal riskTicks = Math.Abs(refPrice - rawStop) / tick;
-            if (riskTicks > _s.MaxStopTicks) return null;               // trop de risque : on passe
-            if (riskTicks < _s.MinStopTicks) riskTicks = _s.MinStopTicks; // stop minimum anti-bruit
+            decimal atrTicks = Atr[i] / tick;
+            decimal maxTicks = Math.Min(_s.MaxStopTicks, atrTicks > 0 ? _s.StopMaxAtr * atrTicks : _s.MaxStopTicks);
+            decimal minTicks = Math.Max(_s.MinStopTicks, _s.StopMinAtr * atrTicks);
+            if (riskTicks > maxTicks) return null;          // structure trop loin : on passe
+            if (riskTicks < minTicks) riskTicks = Math.Ceiling(minTicks); // stop minimum anti-bruit
             decimal stop = refPrice - (int)side * riskTicks * tick;
             decimal target = refPrice + (int)side * riskTicks * _s.TargetR * tick;
             return new Signal { Bar = i, Side = side, Setup = setup, Stop = RoundTick(stop), Target = RoundTick(target), EntryRef = refPrice };
@@ -282,7 +322,7 @@ namespace NqTrading.Engine
             decimal tick = _s.TickSize;
             decimal entry = b.Open + (int)p.Side * _s.SlippageTicksPerSide * tick;
             // Recalage stop/objectif sur le prix d'entrée réel (risque identique en ticks)
-            decimal riskTicks = Math.Max(_s.MinStopTicks, Math.Abs(p.EntryRef - p.Stop) / tick);
+            decimal riskTicks = Math.Abs(p.EntryRef - p.Stop) / tick;
             // Gap au-delà du stop : on annule l'entrée
             if ((p.Side == Side.Long && b.Open <= p.Stop) || (p.Side == Side.Short && b.Open >= p.Stop)) return;
             var t = new Trade
