@@ -28,7 +28,7 @@ namespace NqTrading.Engine
         // Session (heure de New York)
         public TimeSpan RthStart = new(9, 30, 0);
         public TimeSpan OpeningRangeEnd = new(9, 45, 0);
-        public TimeSpan LastEntry = new(15, 30, 0);
+        public TimeSpan LastEntry = new(12, 0, 0);   // optimisé : matinée seulement
         public TimeSpan Flatten = new(15, 55, 0);
 
         // Tendance
@@ -45,7 +45,7 @@ namespace NqTrading.Engine
         public bool AllowLong = true;
         public bool AllowShort = true;
         public int TouchToleranceTicks = 4;
-        public decimal MinDeltaRatio = 0.05m;     // |delta| / volume minimum dans le sens du trade
+        public decimal MinDeltaRatio = 0.0m;       // optimisé : le filtre delta n'apportait rien     // |delta| / volume minimum dans le sens du trade
         public decimal MinRelativeVolume = 0.8m;  // volume / moyenne
         public decimal MaxVwapDistanceAtr = 1.5m; // évite d'acheter trop loin de la VWAP
 
@@ -56,7 +56,7 @@ namespace NqTrading.Engine
         public decimal StopMinAtr = 0.5m; // stop au moins 0,5 ATR (évite d'être sorti par le bruit)
         public decimal StopMaxAtr = 2.0m; // au-delà de 2 ATR de risque, le signal est ignoré
         public decimal TargetR = 2.0m;
-        public bool MoveToBreakevenAt1R = true;
+        public bool MoveToBreakevenAt1R = false;
         public bool TrendExitOnEmaSlow = true;
         public int MaxTradesPerDay = 6;
         public int MaxLossesPerDay = 3;
