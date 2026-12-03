@@ -224,12 +224,27 @@ namespace NqTrading
                 _lastClosed = b;
 
                 bool isRealtime = b >= CurrentBar - 2;
-                var sig = eng.PendingSignal;
-                if (UseAlerts && isRealtime && sig != null && sig.Bar == b && _lastAlertBar != b)
+                if (UseAlerts && isRealtime && _lastAlertBar != b)
                 {
-                    _lastAlertBar = b;
-                    string txt = $"NQ Pro : {(sig.Side == Side.Long ? "ACHAT" : "VENTE")} ({sig.Setup}) stop {sig.Stop} objectif {sig.Target}";
-                    AddAlert(AlertFile, InstrumentInfo?.Instrument ?? "NQ", txt, Color.Black, sig.Side == Side.Long ? Color.Lime : Color.Red);
+                    string inst = InstrumentInfo?.Instrument ?? "NQ";
+                    var sig = eng.PendingSignal;
+                    if (sig != null && sig.Bar == b)
+                    {
+                        _lastAlertBar = b;
+                        bool lg = sig.Side == Side.Long;
+                        string setup = sig.Setup == SetupKind.LevelSweep ? "balayage de niveau" : sig.Setup == SetupKind.VwapPullback ? "pullback VWAP" : "cassure du range";
+                        string txt = $"ATTENTION : prendre un {(lg ? "LONG" : "SHORT")} ici ({setup}). Entrée à l'ouverture de la bougie suivante (~{sig.EntryRef}), SL {sig.Stop}, TP {sig.Target}";
+                        AddAlert(AlertFile, inst, txt, lg ? Color.FromArgb(255, 20, 120, 50) : Color.FromArgb(255, 150, 30, 30), Color.White);
+                    }
+                    for (int k = eng.Trades.Count - 1; k >= 0 && k >= eng.Trades.Count - 3; k--)
+                    {
+                        var t = eng.Trades[k];
+                        if (t.ExitBar != b) continue;
+                        _lastAlertBar = b;
+                        string why = t.Reason switch { ExitReason.Target => "TP atteint", ExitReason.Stop => "SL touché", ExitReason.TrendExit => "clôture de l'autre côté de l'EMA 21 : SORTEZ au marché", ExitReason.SessionEnd => "fin de séance : SORTEZ au marché", _ => "sortie" };
+                        string txt = $"FIN DU {(t.Side == Side.Long ? "LONG" : "SHORT")} : {why} ({t.Exit}, {t.PnlDollars:+#,##0;-#,##0} $)";
+                        AddAlert(AlertFile, inst, txt, Color.FromArgb(255, 40, 40, 50), Color.White);
+                    }
                 }
             }
 
