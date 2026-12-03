@@ -12,6 +12,18 @@ var bars = File.ReadLines(args[0]).Skip(1).Where(l => l.Length > 0).Select(l =>
         Low = decimal.Parse(f[3], inv), Close = decimal.Parse(f[4], inv), Volume = decimal.Parse(f[5], inv), Delta = decimal.Parse(f[6], inv) };
 }).ToList();
 Console.WriteLine($"{bars.Count} barres, {bars[0].TimeUtc:yyyy-MM-dd} → {bars[^1].TimeUtc:yyyy-MM-dd}");
+string mode = args.Length > 2 ? args[2].ToLowerInvariant() : "us";
+EngineSettings NewSettings()
+{
+    var s = new EngineSettings();
+    if (mode == "london")
+    {   // Séance de Londres : 08:00 → 14:30 heure de Londres = 03:00 → 09:30 ET (09:00 → 15:30 Bruxelles)
+        s.RthStart = new TimeSpan(3, 0, 0); s.OpeningRangeEnd = new TimeSpan(3, 15, 0);
+        s.LastEntry = new TimeSpan(6, 0, 0); s.Flatten = new TimeSpan(9, 25, 0); s.SessionEnd = new TimeSpan(9, 30, 0);
+    }
+    return s;
+}
+Console.WriteLine($"Séance : {mode}");
 DateTime cut = args.Length > 1 ? DateTime.Parse(args[1], inv) : bars[0].TimeUtc.AddTicks((bars[^1].TimeUtc - bars[0].TimeUtc).Ticks * 3 / 4);
 Console.WriteLine($"Apprentissage < {cut:yyyy-MM-dd} <= hors échantillon");
 
@@ -30,8 +42,8 @@ Console.WriteLine($"Apprentissage < {cut:yyyy-MM-dd} <= hors échantillon");
 string Fmt(BacktestStats s) => s.Trades == 0 ? "0 trade" :
     $"{s.Trades,4} tr | WR {s.WinRate,6:P1} | PF {s.ProfitFactor,5:0.00} | net {s.NetPnl,8:0}$ | {s.ExpectancyR,5:0.00}R/tr | DD {s.MaxDrawdown,6:0}$";
 
-var baseline = Run(new EngineSettings());
-Console.WriteLine("DÉFAUT v2   tout: " + Fmt(baseline.all));
+var baseline = Run(NewSettings());
+Console.WriteLine("DÉFAUT      tout: " + Fmt(baseline.all));
 Console.WriteLine("            IS  : " + Fmt(baseline.ins));
 Console.WriteLine("            OOS : " + Fmt(baseline.oos));
 
@@ -43,10 +55,12 @@ foreach (var tr in new[] { 1.5m, 2.0m, 3.0m })
 foreach (var smin in new[] { 0.5m, 1.0m })
 foreach (var trend in new[] { true, false })
 foreach (var be in new[] { true, false })
-foreach (var lastEntry in new[] { new TimeSpan(15, 30, 0), new TimeSpan(12, 0, 0) })
+foreach (var lastEntry in mode == "london" ? new[] { new TimeSpan(9, 0, 0), new TimeSpan(6, 0, 0) } : new[] { new TimeSpan(15, 30, 0), new TimeSpan(12, 0, 0) })
 {
     if (!pb && !sw) continue;
-    var s = new EngineSettings { UseVwapPullback = pb, UseLevelSweep = sw, MinDeltaRatio = delta, TargetR = tr, StopMinAtr = smin, TrendExitOnEmaSlow = trend, MoveToBreakevenAt1R = be, LastEntry = lastEntry };
+    var s = NewSettings();
+    s.UseVwapPullback = pb; s.UseLevelSweep = sw; s.MinDeltaRatio = delta; s.TargetR = tr; s.StopMinAtr = smin;
+    s.TrendExitOnEmaSlow = trend; s.MoveToBreakevenAt1R = be; s.LastEntry = lastEntry;
     var r = Run(s);
     results.Add(($"pb={pb,-5} sweep={sw,-5} delta={delta:0.00} tgt={tr}R stopMin={smin}ATR trendExit={trend,-5} BE={be,-5} dernièreEntrée={lastEntry:hh\\:mm}", s, r.ins, r.oos, r.all));
 }

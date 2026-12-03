@@ -30,6 +30,7 @@ namespace NqTrading.Engine
         public TimeSpan OpeningRangeEnd = new(9, 45, 0);
         public TimeSpan LastEntry = new(12, 0, 0);   // optimisé : matinée seulement
         public TimeSpan Flatten = new(15, 55, 0);
+        public TimeSpan SessionEnd = new(16, 0, 0); // fin de la séance analysée (US RTH par défaut ; Londres : 3:00 → 9:30 ET)
 
         // Tendance
         public int EmaFast = 9;
@@ -169,7 +170,7 @@ namespace NqTrading.Engine
             _bars.Add(b);
             var ny = ToNy(b.TimeUtc);
             var tod = ny.TimeOfDay;
-            bool inRth = tod >= _s.RthStart && tod < new TimeSpan(16, 0, 0);
+            bool inRth = tod >= _s.RthStart && tod < _s.SessionEnd;
 
             // --- Nouvelle séance RTH : reset VWAP / OR / compteurs
             if (inRth && ny.Date != _sessionDate)
@@ -187,9 +188,9 @@ namespace NqTrading.Engine
 
             // --- Niveaux
             if (inRth) { _dayH = Math.Max(_dayH, b.High); _dayL = Math.Min(_dayL, b.Low); }
-            else if (tod >= new TimeSpan(16, 0, 0) || tod < _s.RthStart)
+            else
             {
-                if (!_onStarted && tod >= new TimeSpan(16, 0, 0)) { _onStarted = true; _onH = b.High; _onL = b.Low; }
+                if (!_onStarted) { _onStarted = true; _onH = b.High; _onL = b.Low; }
                 else if (_onStarted) { _onH = Math.Max(_onH, b.High); _onL = Math.Min(_onL, b.Low); }
             }
             PrevDayHigh.Add(_prevH); PrevDayLow.Add(_prevL); OnHigh.Add(_onLevelH); OnLow.Add(_onLevelL);
