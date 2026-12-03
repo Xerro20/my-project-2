@@ -22,17 +22,25 @@ namespace NqTrading
             public int StartBar;
             public int EndBar = -1; // -1 = pas encore retestée
             public DateTime Session;
+            public string Name = "US";
         }
 
         private readonly List<LvnZone> _lvn = new();
         private readonly Dictionary<decimal, decimal> _sessProfile = new();
         private DateTime _sessProfileDate = DateTime.MinValue;
+        private string _sessProfileName = "";
         private bool _sessProfileOpen;
         private int _lvnExportBar = -1;
         private readonly RenderFont _lvnFont = new("Arial", 8);
 
         [Display(Name = "Afficher les zones LVN", GroupName = GLvn, Order = 10)]
         public bool ShowLvn { get; set; } = true;
+
+        public enum LvnSessions { AsieLondresUs, JourneeComplete, UsSeulement }
+
+        [Display(Name = "Profils utilisés", GroupName = GLvn, Order = 15)]
+        public LvnSessions LvnMode { get => _lvnMode; set { _lvnMode = value; RecalculateValues(); } }
+        private LvnSessions _lvnMode = LvnSessions.AsieLondresUs;
 
         [Display(Name = "Taille d'un palier du profil (ticks)", GroupName = GLvn, Order = 20)]
         [Range(1, 400)]
@@ -75,11 +83,30 @@ namespace NqTrading
             // 2) Profil de la séance US en cours (volume réel par prix, issu du footprint)
             var tod = eng.ToNy(c.Time).TimeOfDay;
             var date = eng.ToNy(c.Time).Date;
-            bool inSession = tod >= _cfg.RthStart && tod < _cfg.SessionEnd;
+            // Séance du profil (heure de New York) : Asie 18:00→03:00, Londres 03:00→09:30, US 09:30→17:00
+            string name = null; DateTime sKey = date;
+            var asiaStart = new TimeSpan(18, 0, 0);
+            switch (_lvnMode)
+            {
+                case LvnSessions.UsSeulement:
+                    if (tod >= _cfg.RthStart && tod < _cfg.SessionEnd) name = "US";
+                    break;
+                case LvnSessions.JourneeComplete:
+                    if (tod >= asiaStart) { name = "Jour"; sKey = date.AddDays(1); }
+                    else if (tod < new TimeSpan(17, 0, 0)) name = "Jour";
+                    break;
+                default:
+                    if (tod >= asiaStart) { name = "Asie"; sKey = date.AddDays(1); }
+                    else if (tod < new TimeSpan(3, 0, 0)) name = "Asie";
+                    else if (tod < _cfg.RthStart) name = "Londres";
+                    else if (tod < new TimeSpan(17, 0, 0)) name = "US";
+                    break;
+            }
+            bool inSession = name != null;
             if (inSession)
             {
-                if (_sessProfileOpen && date != _sessProfileDate) LvnFinalize(b - 1);
-                if (!_sessProfileOpen) { _sessProfile.Clear(); _sessProfileDate = date; _sessProfileOpen = true; }
+                if (_sessProfileOpen && (sKey != _sessProfileDate || name != _sessProfileName)) LvnFinalize(b - 1);
+                if (!_sessProfileOpen) { _sessProfile.Clear(); _sessProfileDate = sKey; _sessProfileName = name; _sessProfileOpen = true; }
                 decimal binSize = _lvnBin * _cfg.TickSize;
                 bool any = false;
                 try
@@ -137,7 +164,7 @@ namespace NqTrading
                 int lo = i, hi = i;
                 while (lo - 1 >= edge && sm[lo - 1] <= thr && i - (lo - 1) < 3) lo--;
                 while (hi + 1 < n - edge && sm[hi + 1] <= thr && (hi + 1) - i < 3) hi++;
-                _lvn.Add(new LvnZone { Low = full[lo].p, High = full[hi].p + binSize, StartBar = lastSessionBar, Session = _sessProfileDate });
+                _lvn.Add(new LvnZone { Low = full[lo].p, High = full[hi].p + binSize, StartBar = lastSessionBar, Session = _sessProfileDate, Name = _sessProfileName });
             }
             // on garde une mémoire raisonnable
             if (_lvn.Count > 400) _lvn.RemoveRange(0, _lvn.Count - 400);
@@ -166,8 +193,8 @@ namespace NqTrading
                 ctx.FillRectangle(fill, r);
                 ctx.DrawRectangle(new RenderPen(border), r);
                 string txt = z.EndBar >= 0
-                    ? $"LVN {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)} · retestée"
-                    : $"LVN {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)} · séance {z.Session:dd/MM}";
+                    ? $"LVN {z.Name} {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)} · retestée"
+                    : $"LVN {z.Name} {z.Session:dd/MM} · {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)}";
                 var sz = ctx.MeasureString(txt, _lvnFont);
                 int lx = z.EndBar >= 0 ? x2 - sz.Width - 8 : rightEdge - sz.Width - 70;
                 var lr = new Rectangle(Math.Max(x1, lx), r.Y + r.Height / 2 - sz.Height / 2 - 1, sz.Width + 6, sz.Height + 2);
@@ -190,7 +217,7 @@ namespace NqTrading
                 foreach (var z in list)
                 {
                     decimal d = (up ? z.Low : z.High) - px;
-                    string txt = $"{(up ? "▲" : "▼")} LVN {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)}  ({(d >= 0 ? "+" : "")}{d.ToString("0.##", inv)} pts)";
+                    string txt = $"{(up ? "▲" : "▼")} LVN {z.Name} {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)}  ({(d >= 0 ? "+" : "")}{d.ToString("0.##", inv)} pts)";
                     var sz = ctx.MeasureString(txt, _lvnFont);
                     var lr = new Rectangle(rightEdge - sz.Width - 80, y, sz.Width + 6, sz.Height + 2);
                     ctx.FillRectangle(Color.FromArgb(110, 60, 30, 110), lr);
@@ -208,9 +235,9 @@ namespace NqTrading
                 string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
                 string inst = (InstrumentInfo?.Instrument ?? "NQ").Replace(' ', '_');
                 foreach (char ch in System.IO.Path.GetInvalidFileNameChars()) inst = inst.Replace(ch, '_');
-                var sb = new System.Text.StringBuilder("session;low;high;start_bar;retest_bar\n");
+                var sb = new System.Text.StringBuilder("session;name;low;high;start_bar;retest_bar\n");
                 foreach (var z in _lvn)
-                    sb.Append($"{z.Session:yyyy-MM-dd};{z.Low.ToString(inv)};{z.High.ToString(inv)};{z.StartBar};{z.EndBar}\n");
+                    sb.Append($"{z.Session:yyyy-MM-dd};{z.Name};{z.Low.ToString(inv)};{z.High.ToString(inv)};{z.StartBar};{z.EndBar}\n");
                 string dir = System.IO.Path.Combine(docs, "ATAS", "NqTrading");
                 System.IO.Directory.CreateDirectory(dir);
                 System.IO.File.WriteAllText(System.IO.Path.Combine(dir, $"lvn_{inst}.csv"), sb.ToString());

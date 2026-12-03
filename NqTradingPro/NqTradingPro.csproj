@@ -4,7 +4,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>NqTradingPro</AssemblyName>
-    <Version>2.2.1</Version>
+    <Version>2.2.2</Version>
     <RootNamespace>NqTrading</RootNamespace>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
