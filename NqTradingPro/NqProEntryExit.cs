@@ -109,7 +109,7 @@ namespace NqTrading
 
         [Display(Name = "Delta mini (% du volume)", GroupName = GSetups, Order = 80)]
         [Range(0, 100)]
-        public decimal MinDeltaPct { get => _cfg.MinDeltaRatio * 100m; set { _cfg.MinDeltaRatio = value / 100m; RecalculateValues(); } }
+        public decimal MinDeltaPctV2 { get => _cfg.MinDeltaRatio * 100m; set { _cfg.MinDeltaRatio = value / 100m; RecalculateValues(); } }
 
         [Display(Name = "Volume relatif mini (x moyenne 20)", GroupName = GSetups, Order = 90)]
         [Range(0, 20)]
@@ -137,7 +137,7 @@ namespace NqTrading
 
         [Display(Name = "Stop maxi absolu (ticks)", GroupName = GRisk, Order = 30)]
         [Range(1, 2000)]
-        public int MaxStop { get => _cfg.MaxStopTicks; set { _cfg.MaxStopTicks = value; RecalculateValues(); } }
+        public int MaxStopAbs { get => _cfg.MaxStopTicks; set { _cfg.MaxStopTicks = value; RecalculateValues(); } }
 
         [Display(Name = "Objectif (multiple de R)", GroupName = GRisk, Order = 40)]
         [Range(0.5, 20)]
@@ -151,11 +151,11 @@ namespace NqTrading
 
         [Display(Name = "Trades max / jour", GroupName = GRisk, Order = 70)]
         [Range(1, 50)]
-        public int MaxTrades { get => _cfg.MaxTradesPerDay; set { _cfg.MaxTradesPerDay = value; RecalculateValues(); } }
+        public int MaxTradesV2 { get => _cfg.MaxTradesPerDay; set { _cfg.MaxTradesPerDay = value; RecalculateValues(); } }
 
         [Display(Name = "Pertes max / jour (puis arrêt)", GroupName = GRisk, Order = 80)]
         [Range(1, 50)]
-        public int MaxLosses { get => _cfg.MaxLossesPerDay; set { _cfg.MaxLossesPerDay = value; RecalculateValues(); } }
+        public int MaxLossesV2 { get => _cfg.MaxLossesPerDay; set { _cfg.MaxLossesPerDay = value; RecalculateValues(); } }
 
         [Display(Name = "Valeur du tick ($) — NQ 5 / MNQ 0,5", GroupName = GCosts, Order = 10)]
         public decimal TickValue { get => _cfg.TickValue; set { _cfg.TickValue = value; RecalculateValues(); } }
