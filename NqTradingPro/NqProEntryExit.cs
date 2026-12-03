@@ -250,6 +250,7 @@ namespace NqTrading
                 }
             }
 
+            if (bar == CurrentBar - 1 && ExportCsv && _lvnExportBar != _lastClosed) { _lvnExportBar = _lastClosed; LvnExport(); }
             if (bar == CurrentBar - 1 && ExportCsv && eng.Trades.Count > 0)
                 TryExport(eng);
             if (bar == CurrentBar - 1 && ExportBars && !_barsExported && eng.Count > 0)

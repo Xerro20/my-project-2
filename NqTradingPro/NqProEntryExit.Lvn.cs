@@ -28,6 +28,7 @@ namespace NqTrading
         private readonly Dictionary<decimal, decimal> _sessProfile = new();
         private DateTime _sessProfileDate = DateTime.MinValue;
         private bool _sessProfileOpen;
+        private int _lvnExportBar = -1;
         private readonly RenderFont _lvnFont = new("Arial", 8);
 
         [Display(Name = "Afficher les zones LVN", GroupName = GLvn, Order = 10)]
@@ -58,7 +59,7 @@ namespace NqTrading
         private void LvnReset()
         {
             _lvn.Clear(); _sessProfile.Clear();
-            _sessProfileDate = DateTime.MinValue; _sessProfileOpen = false;
+            _sessProfileDate = DateTime.MinValue; _sessProfileOpen = false; _lvnExportBar = -1;
         }
 
         /// <summary>Appelé pour chaque barre clôturée, dans l'ordre.</summary>
@@ -173,6 +174,48 @@ namespace NqTrading
                 ctx.FillRectangle(labelBack, lr);
                 ctx.DrawString(txt, _lvnFont, labelFore, lr.X + 3, lr.Y + 1);
             }
+
+            // LVN non retestées hors de l'écran : repère en haut / en bas avec la distance au prix
+            decimal vHigh = pc.High, vLow = pc.Low;
+            if (vHigh <= vLow || CurrentBar < 1) return;
+            decimal px = GetCandle(CurrentBar - 1).Close;
+            var open = _lvn.Where(z => z.EndBar < 0).ToList();
+            var above = open.Where(z => z.Low > vHigh).OrderBy(z => z.Low).Take(3).ToList();
+            var below = open.Where(z => z.High < vLow).OrderByDescending(z => z.High).Take(3).ToList();
+            var region = Container?.Region ?? new Rectangle(0, 0, rightEdge, 600);
+            int yTop = region.Y + 6, yBot = region.Bottom - 20;
+            foreach (var (list, up) in new[] { (above, true), (below, false) })
+            {
+                int y = up ? yTop : yBot;
+                foreach (var z in list)
+                {
+                    decimal d = (up ? z.Low : z.High) - px;
+                    string txt = $"{(up ? "▲" : "▼")} LVN {z.Low.ToString("0.##", inv)}–{z.High.ToString("0.##", inv)}  ({(d >= 0 ? "+" : "")}{d.ToString("0.##", inv)} pts)";
+                    var sz = ctx.MeasureString(txt, _lvnFont);
+                    var lr = new Rectangle(rightEdge - sz.Width - 80, y, sz.Width + 6, sz.Height + 2);
+                    ctx.FillRectangle(Color.FromArgb(110, 60, 30, 110), lr);
+                    ctx.DrawString(txt, _lvnFont, labelFore, lr.X + 3, lr.Y + 1);
+                    y += up ? sz.Height + 4 : -(sz.Height + 4);
+                }
+            }
+        }
+
+        private void LvnExport()
+        {
+            try
+            {
+                var inv = CultureInfo.InvariantCulture;
+                string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                string inst = (InstrumentInfo?.Instrument ?? "NQ").Replace(' ', '_');
+                foreach (char ch in System.IO.Path.GetInvalidFileNameChars()) inst = inst.Replace(ch, '_');
+                var sb = new System.Text.StringBuilder("session;low;high;start_bar;retest_bar\n");
+                foreach (var z in _lvn)
+                    sb.Append($"{z.Session:yyyy-MM-dd};{z.Low.ToString(inv)};{z.High.ToString(inv)};{z.StartBar};{z.EndBar}\n");
+                string dir = System.IO.Path.Combine(docs, "ATAS", "NqTrading");
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, $"lvn_{inst}.csv"), sb.ToString());
+            }
+            catch { }
         }
     }
 }
