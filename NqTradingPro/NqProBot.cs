@@ -1,5 +1,5 @@
 // NQ Pro BOT — exécute automatiquement les signaux de « NQ Pro Entrée/Sortie ».
-// Sécurités : inactif par défaut, verrouillé sur UN compte nommé, refuse tout compte réel sauf option « Autoriser un compte RÉEL » cochée,
+// Sécurités : inactif par défaut, trade le compte du graphique, refuse tout compte réel sauf option « Autoriser un compte RÉEL » cochée,
 // une seule position à la fois, stop et objectif posés chez le courtier (OCO), limite de perte journalière,
 // clôture forcée en fin de séance.
 using System;
@@ -27,9 +27,6 @@ namespace NqTrading
 
         [Display(Name = "Bot actif (envoie des ordres)", GroupName = GBot, Order = 1)]
         public bool BotActive { get; set; } = false;
-
-        [Display(Name = "Compte autorisé (identifiant exact)", GroupName = GBot, Order = 2)]
-        public string AllowedAccount { get; set; } = "";
 
         [Display(Name = "Autoriser un compte RÉEL (argent réel)", GroupName = GBot, Order = 3)]
         public bool AllowRealAccount { get; set; } = false;
@@ -78,8 +75,6 @@ namespace NqTrading
             var pf = tm?.Portfolio;
             if (tm == null || pf == null || tm.Security == null) { why = "aucun compte / instrument sélectionné sur le graphique"; return false; }
             string acc = pf.AccountID ?? "";
-            if (string.IsNullOrWhiteSpace(AllowedAccount)) { why = $"renseignez « Compte autorisé » (compte du graphique : {acc})"; return false; }
-            if (!string.Equals(acc.Trim(), AllowedAccount.Trim(), StringComparison.OrdinalIgnoreCase)) { why = $"compte du graphique {acc} ≠ compte autorisé {AllowedAccount}"; return false; }
             if ((pf.IsRealAccount || pf.AccountKind == AccountKind.Live) && !AllowRealAccount) { why = $"compte {acc} = compte RÉEL : cochez « Autoriser un compte RÉEL » pour l'accepter"; return false; }
             why = ""; return true;
         }
@@ -89,7 +84,7 @@ namespace NqTrading
             var tm = TradingManager;
             bool real = tm?.Portfolio != null && (tm.Portfolio.IsRealAccount || tm.Portfolio.AccountKind == AccountKind.Live);
             string sec = tm?.Security?.Code ?? InstrumentInfo?.Instrument ?? "";
-            return $"{AllowedAccount}{(real ? " (RÉEL)" : "")} · {BotQuantity} × {sec}";
+            return $"{tm?.Portfolio?.AccountID}{(real ? " (RÉEL)" : "")} · {BotQuantity} × {sec}";
         }
 
         private decimal TickCost()
