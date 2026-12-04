@@ -95,7 +95,7 @@ namespace NqTrading
         {
             var s = TradingManager?.Security;
             if (s != null && s.TickCost > 0) return s.TickCost;
-            string inst = InstrumentInfo?.Instrument ?? "";
+            string inst = s?.Code ?? InstrumentInfo?.Instrument ?? "";
             return inst.StartsWith("MNQ", StringComparison.OrdinalIgnoreCase) ? 0.5m : 5m;
         }
 
@@ -105,16 +105,34 @@ namespace NqTrading
         // ------------------------------------------------------------------ barre clôturée
         private protected override void OnClosedBar(NqEngine eng, int b, IndicatorCandle c)
         {
+            try { BotOnClosedBar(eng, b, c); }
+            catch (Exception ex) { Journal("ERREUR BOT", $"{ex.GetType().Name} : {ex.Message}"); }
+        }
+
+        private void BotOnClosedBar(NqEngine eng, int b, IndicatorCandle c)
+        {
+            // trace : signal du modèle sur une barre récente mais pas sur la barre attendue
+            var ps = eng.PendingSignal;
+            if (BotActive && ps != null && ps.Bar == b && b != CurrentBar - 2 && b >= CurrentBar - 4)
+                Journal("signal ignoré", $"barre {b} ≠ dernière barre clôturée {CurrentBar - 2}");
             // Uniquement la barre qui vient de se clôturer, en temps réel (jamais pendant le chargement de l'historique)
             if (b != CurrentBar - 2) return;
+            var pending = eng.PendingSignal;
+            bool newSig = pending != null && pending.Bar == b;
+            string sigTxt = newSig ? $"{(pending.Side == Side.Long ? "ACHAT" : "VENTE")} {pending.Setup} (barre {c.Time:HH:mm} UTC)" : "";
             var next = GetCandle(b + 1);
-            if (next == null || (DateTime.UtcNow - next.Time).TotalMinutes > 15) return;
+            if (next == null || (DateTime.UtcNow - next.Time).TotalMinutes > 15)
+            {
+                if (newSig && BotActive) Journal("signal ignoré", $"{sigTxt} : barre trop ancienne (heure bougie {next?.Time:HH:mm} vs maintenant {DateTime.UtcNow:HH:mm} UTC)");
+                return;
+            }
 
             var ny = eng.ToNy(c.Time);
             if (ny.Date != _day) { _day = ny.Date; _dayPnl = 0; _dayTrades = 0; _halt = ""; }
 
             if (!BotActive) { _status = "Bot inactif (réglage « Bot actif » désactivé)"; return; }
-            if (!AccountOk(out var why)) { _status = "Bot bloqué : " + why; return; }
+            if (newSig) Journal("signal reçu", sigTxt);
+            if (!AccountOk(out var why)) { _status = "Bot bloqué : " + why; if (newSig) Journal("signal ignoré", why); return; }
 
             var pos = TradingManager.Position;
             decimal vol = pos?.Volume ?? 0m;
@@ -125,7 +143,7 @@ namespace NqTrading
                 // 1) Sorties décidées par le modèle (clôture de l'autre côté de l'EMA lente, fin de séance)
                 if (vol != 0m)
                 {
-                    if (!_planActive) { _status = "Position ouverte hors bot : le bot ne la gère pas et n'entre pas"; return; }
+                    if (!_planActive) { _status = "Position ouverte hors bot : le bot ne la gère pas et n'entre pas"; if (newSig) Journal("signal ignoré", $"position déjà ouverte sur le compte ({vol} {pos?.SecurityId})"); return; }
                     var t = eng.Trades.Count > 0 ? eng.Trades[^1] : null;
                     bool modelExit = t != null && t.ExitBar == b && (t.Reason == ExitReason.TrendExit || t.Reason == ExitReason.SessionEnd);
                     if (modelExit || tod >= _cfg.Flatten)
@@ -166,7 +184,17 @@ namespace NqTrading
                 };
                 _status = $"Entrée {(sig.Side == Side.Long ? "LONG" : "SHORT")} envoyée";
                 Journal("entrée envoyée", $"{order.Direction} {BotQuantity} au marché, risque {_planRiskTicks} ticks, setup {sig.Setup}");
-                _ = TradingManager.OpenOrderAsync(order, false, false, false);
+                _ = SendEntry(order);
+            }
+        }
+
+        private async System.Threading.Tasks.Task SendEntry(Order order)
+        {
+            try { await TradingManager.OpenOrderAsync(order, false, false, false); }
+            catch (Exception ex)
+            {
+                Journal("ORDRE REFUSÉ", $"entrée : {ex.Message}");
+                lock (_lock) { _planActive = false; _status = "Entrée refusée : " + ex.Message; }
             }
         }
 
